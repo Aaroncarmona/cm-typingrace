@@ -1,4 +1,16 @@
-import { BASE_BPM, DEFAULT_BASELINE, MOOD_NAMES, moodConfig, noteFor, recentWpm, shimmerFor, tempoFactor } from './music.js';
+import {
+  BASE_BPM,
+  DEFAULT_BASELINE,
+  IDLE_FACTOR,
+  IDLE_MS,
+  MOOD_NAMES,
+  SPEED_WINDOW_MS,
+  moodConfig,
+  noteFor,
+  recentWpm,
+  shimmerFor,
+  tempoFactor,
+} from './music.js';
 
 const defaultFactory = () => {
   const Ctx = globalThis.AudioContext ?? globalThis.webkitAudioContext;
@@ -12,6 +24,7 @@ const defaultFactory = () => {
 
 const LOOKAHEAD_S = 0.15;
 const TICK_MS = 25;
+const TEMPO_EASE = 0.3; // qué tan rápido sigue el tempo a tu velocidad (por paso)
 const MIX_EASE = 0.22; // cuánto se acerca el ambiente a su destino en cada paso (cambio suave, ~2 s)
 const GOLD_EASE = 0.28;
 const FADE_S = 0.35; // constante de tiempo de los fundidos de volumen
@@ -156,9 +169,12 @@ export class GameAudio {
     }
   }
 
+  // Tempo objetivo según tu velocidad reciente frente a tu promedio. Si dejas de teclear, se calma.
   targetFactor() {
     const t = this.now();
-    this.keys = this.keys.filter((k) => t - k <= 6000);
+    this.keys = this.keys.filter((k) => t - k <= SPEED_WINDOW_MS * 2);
+    const last = this.keys.at(-1);
+    if (last === undefined || t - last > IDLE_MS) return IDLE_FACTOR;
     return tempoFactor(recentWpm(this.keys, t), this.baseline);
   }
 
@@ -171,7 +187,7 @@ export class GameAudio {
     while (this.nextTime < ctx.currentTime + LOOKAHEAD_S) {
       this.updateMix();
       this.playStep(this.step, this.nextTime);
-      this.factor += (this.targetFactor() - this.factor) * 0.15; // cambia de ritmo con suavidad
+      this.factor += (this.targetFactor() - this.factor) * TEMPO_EASE; // sigue tu ritmo con suavidad
       this.nextTime += 60 / this.bpm / 2; // corcheas
       this.step += 1;
     }
@@ -189,13 +205,16 @@ export class GameAudio {
   }
 
   playStep(step, t) {
-    const bright = 1 + 0.4 * this.goldMix; // el timbre se abre un poco en las frases doradas
+    // Intensidad según tu velocidad: más rápido = más volumen y brillo (y percusión); más lento = más suave.
+    const energy = this.factor - 1; // de -0,2 (calmado) a +0,5 (muy rápido)
+    const volume = 1 + energy * 0.6;
+    const bright = (1 + 0.4 * this.goldMix) * (1 + energy); // además, las frases doradas abren un poco el timbre
     for (const mood of MOOD_NAMES) {
       const w = this.mix[mood];
       if (w < 0.04) continue;
       const cfg = moodConfig(mood);
       const n = noteFor(mood, step);
-      const gain = cfg.gain * w;
+      const gain = cfg.gain * w * volume;
       if (n.freq) this.tone(cfg.wave, n.freq, t, cfg, gain, 0, bright);
       if (cfg.detune && n.freq) this.tone(cfg.wave, n.freq, t, cfg, gain * 0.6, cfg.detune, bright);
       if (n.bassFreq) {
@@ -203,10 +222,30 @@ export class GameAudio {
       }
       if (n.sparkleFreq) this.tone('sine', n.sparkleFreq, t, { ...cfg, release: 0.5, attack: 0.004 }, gain * 0.55, 0, bright);
     }
+    // Si vas rápido se suma un platillo suave a contratiempo; cuanto más rápido, más se nota.
+    if (this.factor > 1.12 && step % 2 === 1) this.hat(t, 0.02 + (this.factor - 1.12) * 0.1);
     if (this.goldMix > 0.04) {
       const f = shimmerFor(this.mood, step);
       if (f) this.tone('sine', f, t, { attack: 0.06, release: 1.2, cutoff: 7000, echo: true }, 0.04 * this.goldMix);
     }
+  }
+
+  hat(t, gain) {
+    const { ctx } = this;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noise;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'highpass';
+    filter.frequency.value = 7000;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(gain, t + 0.003);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.05);
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(this.musicBus);
+    src.start(t);
+    src.stop(t + 0.06);
   }
 
   tone(wave, freq, t, cfg, gain, detune = 0, cutoffMul = 1) {
@@ -246,6 +285,7 @@ export class GameAudio {
       case 'error': return this.thud(t);
       case 'gain': return this.arpeggio(t, [72, 76, 79, 84], 0.07, 'sine', 0.12);
       case 'use': return this.sweep(t, 300, 1400, 0.3, 0.1);
+      case 'chat': return this.blip(t, 880, 0.12, 'sine', 0.06);
       case 'count': return this.blip(t, 523.25, 0.2, 'sine', 0.15); // cuenta regresiva: 3, 2, 1
       case 'go': return this.arpeggio(t, [72, 79, 84], 0.05, 'triangle', 0.17); // ¡ya!
       case 'gold': return this.arpeggio(t, [79, 84], 0.09, 'sine', 0.04);

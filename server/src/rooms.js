@@ -1,6 +1,8 @@
 import {
+  AUTO_START_SECONDS,
   COUNTDOWN_SECONDS,
   MAX_PLAYERS,
+  PLAYER_COLORS,
   POWERS,
   RACE_GRACE_SECONDS,
   TIME_MODE_CPS,
@@ -11,7 +13,6 @@ import {
 } from '@typing/shared';
 import { RoomError, initialSettings, mergeSettings, sanitizeName, normalizeCode } from './validation.js';
 
-const COLORS = ['#e5484d', '#3e63dd', '#f5a524', '#8e4ec6', '#12a594', '#e93d82', '#0090ff', '#978365'];
 const MAX_CPS = 30; // tope de caracteres por segundo aceptado como progreso legítimo
 const RACE_HARD_LIMIT_MS = 10 * 60 * 1000;
 const freshPowerState = () => ({
@@ -39,6 +40,8 @@ export class Room {
     this.endedAt = null;
     this.results = null;
     this.timers = {};
+    this.public = false; // sala pública (online): se rellena con el emparejamiento rápido
+    this.autoStartAt = null;
   }
 
   // ---------- jugadores ----------
@@ -57,10 +60,11 @@ export class Room {
     for (let n = 2; taken.has(name.toLowerCase()); n += 1) name = `${base.slice(0, 13)} ${n}`;
 
     const usedColors = new Set([...this.players.values()].map((p) => p.color));
-    const color = COLORS.find((c) => !usedColors.has(c)) ?? COLORS[0];
-    const player = { id, name, color, pos: 0, errors: 0, keystrokes: 0, finishedMs: null, ...freshPowerState() };
+    const color = PLAYER_COLORS.find((c) => !usedColors.has(c)) ?? PLAYER_COLORS[0];
+    const player = { id, name, color, pos: 0, errors: 0, keystrokes: 0, finishedMs: null, ready: false, ...freshPowerState() };
     this.players.set(id, player);
     if (!this.hostId) this.hostId = id;
+    this.refreshLobby();
     this.emitState();
     return player;
   }
@@ -73,6 +77,7 @@ export class Room {
     }
     if (this.hostId === id) this.hostId = this.players.keys().next().value;
     if (this.phase === 'playing') this.checkEnd();
+    this.refreshLobby();
     this.emitState();
     return false;
   }
@@ -82,12 +87,61 @@ export class Room {
     this.requireHost(id);
     this.requirePhase('lobby');
     this.settings = mergeSettings(this.settings, patch);
+    // Si cambian los ajustes, todos deben volver a confirmar.
+    for (const p of this.players.values()) p.ready = false;
+    this.refreshLobby();
     this.emitState();
   }
 
+  // El anfitrión puede iniciar cuando quiera; en una sala pública hacen falta al menos 2 jugadores.
   start(id) {
     this.requireHost(id);
     this.requirePhase('lobby');
+    if (this.public && this.players.size < 2) {
+      throw new RoomError('NEED_PLAYERS', 'Hacen falta al menos 2 jugadores para iniciar una sala pública.');
+    }
+    this.begin();
+  }
+
+  // "Estoy listo": solo en salas públicas.
+  setReady(id, ready) {
+    const p = this.players.get(id);
+    if (!p) throw new RoomError('NOT_IN_ROOM', 'No estás en esta sala.');
+    if (!this.public) throw new RoomError('NOT_PUBLIC', 'Confirmar que estás listo solo aplica a salas públicas.');
+    this.requirePhase('lobby');
+    p.ready = !!ready;
+    this.refreshLobby();
+    this.emitState();
+  }
+
+  // Sala pública en el lobby: arranca cuando todos están listos, o a los 30 s si hay 2 o más.
+  refreshLobby() {
+    if (!this.public || this.phase !== 'lobby') return this.clearAutoStart();
+    const players = [...this.players.values()];
+    if (players.length < 2) return this.clearAutoStart();
+    if (players.every((p) => p.ready)) {
+      this.clearAutoStart();
+      return this.begin();
+    }
+    if (!this.timers.auto) {
+      this.autoStartAt = this.now() + AUTO_START_SECONDS * 1000;
+      this.timers.auto = setTimeout(() => {
+        this.clearAutoStart();
+        if (this.phase === 'lobby' && this.players.size >= 2) {
+          this.begin();
+        }
+      }, AUTO_START_SECONDS * 1000);
+    }
+    return undefined;
+  }
+
+  clearAutoStart() {
+    clearTimeout(this.timers.auto);
+    delete this.timers.auto;
+    this.autoStartAt = null;
+  }
+
+  begin() {
     const { mode, lang, level, duration } = this.settings;
     this.text = pickText({
       lang,
@@ -98,6 +152,7 @@ export class Room {
     this.gold = this.powersActive ? makeGoldWords(this.text, this.rng) : [];
     this.resetPlayers();
     this.results = null;
+    this.clearAutoStart();
     this.phase = 'countdown';
     this.emitState();
     this.timers.countdown = setTimeout(() => this.beginPlaying(), COUNTDOWN_SECONDS * 1000);
@@ -270,6 +325,7 @@ export class Room {
     this.startedAt = null;
     this.endedAt = null;
     this.resetPlayers();
+    this.refreshLobby();
     this.emitState();
   }
 
@@ -280,6 +336,7 @@ export class Room {
       p.errors = 0;
       p.keystrokes = 0;
       p.finishedMs = null;
+      p.ready = false;
       Object.assign(p, freshPowerState());
     }
   }
@@ -310,6 +367,8 @@ export class Room {
     return {
       code: this.code,
       hostId: this.hostId,
+      public: this.public,
+      autoStartInMs: this.autoStartAt === null ? null : Math.max(0, this.autoStartAt - this.now()),
       phase: this.phase,
       settings: { ...this.settings },
       text: this.phase === 'lobby' ? null : this.text,
@@ -321,6 +380,7 @@ export class Room {
         pos: p.pos,
         errors: p.errors,
         finished: p.finishedMs !== null,
+        ready: p.ready,
         power: p.power,
       })),
       results: this.results,
@@ -349,7 +409,7 @@ export class RoomManager {
   }
 
   // `settings` son los últimos ajustes del anfitrión; si no son válidos, se usan los de por defecto.
-  create(id, name, settings) {
+  create(id, name, settings, { isPublic = false } = {}) {
     if (this.byPlayer.has(id)) throw new RoomError('ALREADY_IN_ROOM', 'Ya estás en una sala.');
     sanitizeName(name);
     const code = this.generateCode();
@@ -363,6 +423,7 @@ export class RoomManager {
     } catch {
       /* ajustes inválidos: se queda con los de por defecto */
     }
+    room.public = isPublic;
     this.rooms.set(code, room);
     this.byPlayer.set(id, code);
     room.addPlayer(id, name);
@@ -378,6 +439,29 @@ export class RoomManager {
     room.addPlayer(id, name);
     this.byPlayer.set(id, code);
     return room;
+  }
+
+  // Emparejamiento rápido: entra a la sala pública en espera con más gente; si no hay, crea una.
+  quickMatch(id, name, settings) {
+    if (this.byPlayer.has(id)) throw new RoomError('ALREADY_IN_ROOM', 'Ya estás en una sala.');
+    sanitizeName(name);
+    const open = [...this.rooms.values()]
+      .filter((r) => r.public && r.phase === 'lobby' && r.players.size < MAX_PLAYERS)
+      .sort((a, b) => b.players.size - a.players.size);
+    if (open.length) return this.join(open[0].code, id, name);
+    return this.create(id, name, settings, { isPublic: true });
+  }
+
+  // Cuánta gente hay jugando online ahora mismo.
+  onlineInfo() {
+    let players = 0;
+    let lobbies = 0;
+    for (const r of this.rooms.values()) {
+      if (!r.public) continue;
+      players += r.players.size;
+      if (r.phase === 'lobby') lobbies += 1;
+    }
+    return { players, lobbies };
   }
 
   roomOf(id) {

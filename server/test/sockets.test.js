@@ -59,6 +59,32 @@ describe('servidor', () => {
     expect(res.state.settings).toMatchObject({ mode: 'time', duration: 120, errorMode: 'retype' });
   });
 
+  it('online: dos jugadores se emparejan solos y la partida arranca al confirmar los dos', async () => {
+    const a = await open();
+    const b = await open();
+    expect(await call(a, 'online:info', {})).toMatchObject({ ok: true, players: 0, lobbies: 0 });
+
+    const first = await call(a, 'online:play', { name: 'Ana' });
+    expect(first.ok).toBe(true);
+    expect(first.state.public).toBe(true);
+    const second = await call(b, 'online:play', { name: 'Beto' });
+    expect(second.state.code).toBe(first.state.code);
+    expect(await call(b, 'online:info', {})).toMatchObject({ players: 2, lobbies: 1 });
+
+    const countdownA = waitFor(a, 'room:state', (s) => s.phase === 'countdown');
+    const countdownB = waitFor(b, 'room:state', (s) => s.phase === 'countdown');
+    expect(await call(a, 'room:ready', { ready: true })).toMatchObject({ ok: true });
+    expect(await call(b, 'room:ready', { ready: true })).toMatchObject({ ok: true });
+    const [sa, sb] = await Promise.all([countdownA, countdownB]);
+    expect(sa.text).toBe(sb.text);
+  }, 10000);
+
+  it('online: no se puede confirmar "listo" en una sala privada', async () => {
+    const c = await open();
+    await call(c, 'room:create', { name: 'Ana' });
+    expect(await call(c, 'room:ready', { ready: true })).toMatchObject({ ok: false, error: 'NOT_PUBLIC' });
+  });
+
   it('devuelve errores amigables', async () => {
     const c = await open();
     expect(await call(c, 'room:join', { code: 'ZZZZ', name: 'X' })).toMatchObject({

@@ -4,7 +4,9 @@ import { POWERS } from '@typing/shared';
 
 export const BASE_BPM = 100;
 export const DEFAULT_BASELINE = 35; // PPM que se asume mientras no haya historial
-export const SPEED_WINDOW_MS = 5000;
+export const SPEED_WINDOW_MS = 3000; // ventana corta: la música reacciona en pocos segundos
+export const IDLE_MS = 2500; // sin teclear tanto tiempo, la música se calma
+export const IDLE_FACTOR = 0.8;
 
 export const midiToFreq = (midi) => 440 * 2 ** ((midi - 69) / 12);
 
@@ -72,16 +74,21 @@ export function moodFor(effects, now) {
   return sweet ? 'sweet' : 'normal';
 }
 
-// PPM de los últimos segundos a partir de las marcas de tiempo de cada acierto.
+// PPM de los últimos segundos a partir de las marcas de tiempo de cada acierto. Mide sobre el tramo
+// realmente tecleado (mínimo 1,5 s) para no subestimar al empezar.
 export function recentWpm(timestamps, nowMs, windowMs = SPEED_WINDOW_MS) {
-  const count = timestamps.filter((t) => nowMs - t <= windowMs).length;
-  return (count / 5) / (windowMs / 60000);
+  const inWindow = timestamps.filter((t) => nowMs - t <= windowMs);
+  if (inWindow.length === 0) return 0;
+  const span = Math.min(windowMs, Math.max(1500, nowMs - Math.min(...inWindow)));
+  return inWindow.length / 5 / (span / 60000);
 }
 
-// Velocidad de la melodía: normal si vas en tu promedio; algo más rápida (hasta +30%) si lo superas.
+// Velocidad de la melodía respecto a tu promedio, sin zona muerta: va normal (×1) en tu promedio,
+// se acelera hasta ×1,5 si lo superas y se alenta hasta ×0,8 si vas más lento.
 export function tempoFactor(recent, baseline) {
-  if (!(recent > 0) || !(baseline > 0)) return 1;
+  if (!(baseline > 0)) return 1;
+  if (!(recent > 0)) return IDLE_FACTOR;
   const ratio = recent / baseline;
-  if (ratio <= 1.05) return 1;
-  return 1 + Math.min(0.3, (ratio - 1.05) * 0.5);
+  if (ratio >= 1) return 1 + Math.min(0.5, (ratio - 1) * 0.6);
+  return 1 - Math.min(1 - IDLE_FACTOR, (1 - ratio) * 0.4);
 }

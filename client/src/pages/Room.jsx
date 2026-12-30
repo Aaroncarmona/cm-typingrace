@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { MAX_PLAYERS, COUNTDOWN_SECONDS, POWERS } from '@typing/shared';
+import { MAX_PLAYERS, COUNTDOWN_SECONDS, POWERS, cursorOf } from '@typing/shared';
 import TypingBoard from '../components/TypingBoard.jsx';
 import { PowerSettings, SettingsFields } from '../components/SettingsPill.jsx';
 import { initials } from '../initials.js';
 import { Ranking } from '../components/Results.jsx';
 import PowerHud from '../components/PowerHud.jsx';
 import SoundControl from '../components/SoundControl.jsx';
+import { setChatOpen } from '../chat/store.js';
 import { audio } from '../audio/index.js';
 import { moodFor } from '../audio/music.js';
 import { useTypingGame } from '../hooks/useTypingGame.js';
@@ -17,10 +18,26 @@ const PROGRESS_INTERVAL_MS = 100;
 let powerSeq = 0;
 let feedSeq = 0;
 
-function Lobby({ room, me, isHost }) {
+export function Lobby({ room, me, isHost }) {
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState('');
   const link = `${window.location.origin}/sala/${room.code}`;
+  const isPublic = room.public;
+  const meReady = !!room.players.find((p) => p.id === me)?.ready;
+  const waiting = room.players.length < 2;
+
+  // Cuenta atrás del arranque automático (el servidor manda cuánto falta; el reloj corre aquí).
+  const [deadline, setDeadline] = useState(null);
+  const [tick, setTick] = useState(() => Date.now());
+  useEffect(() => {
+    setDeadline(room.autoStartInMs == null ? null : Date.now() + room.autoStartInMs);
+  }, [room.autoStartInMs]);
+  useEffect(() => {
+    if (deadline === null) return undefined;
+    const id = setInterval(() => setTick(Date.now()), 250);
+    return () => clearInterval(id);
+  }, [deadline]);
+  const secondsLeft = deadline === null ? null : Math.max(0, Math.ceil((deadline - tick) / 1000));
 
   const run = (event, payload) =>
     request(event, payload).then(() => setError('')).catch((e) => setError(e.message));
@@ -48,7 +65,10 @@ function Lobby({ room, me, isHost }) {
     <div className="lobby">
       <section className="card lobby-head">
         <div className="room-code">
-          <span className="label">Código de sala</span>
+          <span className="label">
+            Código de sala
+            {isPublic && <span className="public-badge">🌐 Pública</span>}
+          </span>
           <div className="code-tiles" data-testid="room-code" aria-label={`Código ${room.code}`}>
             {[...room.code].map((ch, i) => <span key={i}>{ch}</span>)}
           </div>
@@ -68,6 +88,9 @@ function Lobby({ room, me, isHost }) {
                   {p.id === me && <em> (tú)</em>}
                 </span>
                 {p.id === room.hostId && <span className="badge">Anfitrión</span>}
+                {isPublic && (
+                  <span className={`ready-pill${p.ready ? ' on' : ''}`}>{p.ready ? '✓ Listo' : 'Esperando'}</span>
+                )}
               </li>
             ))}
           </ul>
@@ -85,7 +108,29 @@ function Lobby({ room, me, isHost }) {
       </section>
 
       <div className="lobby-start">
-        {isHost ? (
+        {isPublic ? (
+          <>
+            <p className="auto-start" data-testid="auto-start">
+              {waiting
+                ? 'Esperando más jugadores… comparte el enlace para invitar a alguien.'
+                : secondsLeft === null
+                  ? 'Todos listos.'
+                  : `La partida empieza en ${secondsLeft} s, o antes si todos están listos.`}
+            </p>
+            <button
+              className={`btn start ready-btn${meReady ? ' on' : ' primary'}`}
+              aria-pressed={meReady}
+              onClick={() => run('room:ready', { ready: !meReady })}
+            >
+              {meReady ? '✓ Estás listo (clic para cancelar)' : 'Estoy listo'}
+            </button>
+            {isHost && (
+              <button className="btn" disabled={waiting} onClick={() => run('game:start')}>
+                Iniciar ahora
+              </button>
+            )}
+          </>
+        ) : isHost ? (
           <button className="btn primary start" onClick={() => run('game:start')}>Iniciar partida</button>
         ) : (
           <p className="hint">Esperando a que el anfitrión inicie la partida…</p>
@@ -142,10 +187,14 @@ export function MultiGame({ room, me, live, powerEvent, feed, onUsePower }) {
 
   // Una palabra dorada con un fallo se apaga para este jugador.
   useEffect(() => {
-    if (!game.state.error) return;
-    const idx = room.gold.findIndex(([s, e]) => game.state.pos >= s && game.state.pos < e);
-    if (idx >= 0) setGoldLost((prev) => (prev.has(idx) ? prev : new Set(prev).add(idx)));
-  }, [game.state.error, game.state.pos, room.gold]);
+    const st = game.state;
+    // Posiciones con un fallo ahora mismo: letras malas pendientes (edclub) y la tecla rechazada.
+    const wrong = [...(st.pend ?? '')].flatMap((c, k) => (c === 'w' ? [st.pos + k] : []));
+    if (st.error) wrong.push(cursorOf(st));
+    if (wrong.length === 0) return;
+    const lost = room.gold.flatMap(([s, e], idx) => (wrong.some((at) => at >= s && at < e) ? [idx] : []));
+    if (lost.length) setGoldLost((prev) => (lost.every((i) => prev.has(i)) ? prev : new Set([...prev, ...lost])));
+  }, [game.state.error, game.state.pend, game.state.pos, room.gold]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Aplica los poderes que llegan del servidor (propios y hechizos recibidos).
   const handled = useRef(0);
@@ -362,6 +411,12 @@ export default function Room() {
     };
   }, [code, joinKey]);
 
+  // El chat general se cierra al empezar la partida para no estorbar; sigue disponible desde el botón.
+  const phase = room?.phase;
+  useEffect(() => {
+    if (phase === 'countdown') setChatOpen(false);
+  }, [phase]);
+
   const roundKey = useMemo(() => (room ? `${room.code}:${room.text ?? ''}` : ''), [room?.code, room?.text]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (needName) {
@@ -440,6 +495,7 @@ export default function Room() {
           </button>
         </div>
       )}
+
     </main>
   );
 }

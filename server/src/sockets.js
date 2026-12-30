@@ -1,14 +1,21 @@
+import { CHAT_ROOM } from './chat.js';
 import { createRateLimiter, RoomError } from './validation.js';
 
-// Cuántos eventos por segundo acepta cada tipo antes de ignorarlos.
-const LIMITS = { 'game:progress': 40, default: 10 };
+// Cuántos eventos acepta cada tipo por ventana de tiempo antes de rechazarlos.
+const LIMITS = {
+  'game:progress': { limit: 40, windowMs: 1000 },
+  'chat:send': { limit: 5, windowMs: 5000 }, // máx. 5 mensajes cada 5 s
+  default: { limit: 10, windowMs: 1000 },
+};
 
-export function registerSockets(io, manager) {
+export function registerSockets(io, manager, chat) {
+  const onlineCount = () => io.sockets.adapter.rooms.get(CHAT_ROOM)?.size ?? 0;
+
   io.on('connection', (socket) => {
     const limiters = new Map();
     const underLimit = (event) => {
       if (!limiters.has(event)) {
-        limiters.set(event, createRateLimiter({ limit: LIMITS[event] ?? LIMITS.default, windowMs: 1000 }));
+        limiters.set(event, createRateLimiter(LIMITS[event] ?? LIMITS.default));
       }
       return limiters.get(event)(socket.id);
     };
@@ -40,6 +47,31 @@ export function registerSockets(io, manager) {
       const room = manager.create(socket.id, name, settings);
       socket.join(room.code);
       return { you: socket.id, state: room.toPublic() };
+    });
+
+    handle('online:play', ({ name, settings }) => {
+      const room = manager.quickMatch(socket.id, name, settings);
+      socket.join(room.code);
+      return { you: socket.id, state: room.toPublic() };
+    });
+
+    handle('online:info', () => manager.onlineInfo());
+
+    // Chat general: al unirse recibes el historial y cuántas personas hay conectadas.
+    handle('chat:join', ({ clientId }) => {
+      socket.data.chatId = chat.idFor(clientId);
+      socket.join(CHAT_ROOM);
+      io.to(CHAT_ROOM).emit('chat:online', onlineCount());
+      return { you: socket.data.chatId, chat: chat.messages, online: onlineCount() };
+    });
+
+    handle('chat:send', ({ text, name }) => {
+      if (!socket.data.chatId) throw new RoomError('NOT_JOINED', 'Conectando con el chat…');
+      io.to(CHAT_ROOM).emit('chat:message', chat.post(socket.data.chatId, name, text));
+    });
+
+    handle('room:ready', ({ ready }) => {
+      manager.requireRoom(socket.id).setReady(socket.id, ready === true);
     });
 
     handle('room:join', ({ code, name }) => {
@@ -75,6 +107,9 @@ export function registerSockets(io, manager) {
       manager.requireRoom(socket.id).backToLobby(socket.id);
     });
 
-    socket.on('disconnect', leave);
+    socket.on('disconnect', () => {
+      leave();
+      if (socket.data.chatId) io.to(CHAT_ROOM).emit('chat:online', onlineCount());
+    });
   });
 }

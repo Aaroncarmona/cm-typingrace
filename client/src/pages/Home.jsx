@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { loadName, loadSettings, saveName } from '../storage.js';
 import { request } from '../net.js';
@@ -10,6 +10,23 @@ export default function Home() {
   const [code, setCode] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+
+  const [online, setOnline] = useState(null); // { players, lobbies } o null si no hay conexión
+
+  // Cuánta gente hay en línea, para saber si vale la pena esperar.
+  useEffect(() => {
+    let alive = true;
+    const load = () =>
+      request('online:info')
+        .then((info) => alive && setOnline(info))
+        .catch(() => alive && setOnline(null));
+    load();
+    const id = setInterval(load, 6000);
+    return () => {
+      alive = false;
+      clearInterval(id);
+    };
+  }, []);
 
   const cleanName = name.trim();
 
@@ -30,6 +47,12 @@ export default function Home() {
   const create = () =>
     withName(async () => {
       const { state } = await request('room:create', { name: cleanName, settings: loadSettings('room') });
+      navigate(`/sala/${state.code}`);
+    });
+
+  const playOnline = () =>
+    withName(async () => {
+      const { state } = await request('online:play', { name: cleanName, settings: loadSettings('room') });
       navigate(`/sala/${state.code}`);
     });
 
@@ -58,6 +81,18 @@ export default function Home() {
             onChange={(e) => setName(e.target.value)}
           />
         </label>
+
+        <button className="btn primary online-btn" onClick={playOnline} disabled={busy}>
+          <span>🌐 Jugar online</span>
+          <small>Te une a una sala pública con otros jugadores</small>
+        </button>
+        <p className="online-info" aria-live="polite">
+          {online === null
+            ? ' '
+            : online.players === 0
+              ? 'Nadie en línea ahora. Entra y comparte el enlace de la sala para jugar con un amigo.'
+              : `${online.players} ${online.players === 1 ? 'jugador' : 'jugadores'} en línea · ${online.lobbies} ${online.lobbies === 1 ? 'sala esperando' : 'salas esperando'}`}
+        </p>
 
         <div className="actions">
           <button className="btn" onClick={() => navigate('/solo')}>Practicar solo</button>

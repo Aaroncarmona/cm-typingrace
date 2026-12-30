@@ -2,7 +2,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, renderHook, act, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { BASE_BPM, midiToFreq, moodFor, noteFor, recentWpm, shimmerFor, tempoFactor, moodConfig } from '../src/audio/music.js';
+import { BASE_BPM, IDLE_FACTOR, midiToFreq, moodFor, noteFor, recentWpm, shimmerFor, tempoFactor, moodConfig } from '../src/audio/music.js';
 import { GameAudio } from '../src/audio/engine.js';
 import { audio, cleanSound, getSoundSettings, recordGameWpm, setSoundSettings } from '../src/audio/index.js';
 import SoundControl from '../src/components/SoundControl.jsx';
@@ -10,20 +10,36 @@ import { useTypingGame } from '../src/hooks/useTypingGame.js';
 import { Countdown, MultiGame } from '../src/pages/Room.jsx';
 
 describe('música (lógica pura)', () => {
-  it('la melodía es normal en tu promedio y más rápida si lo superas', () => {
-    expect(tempoFactor(30, 35)).toBe(1);
+  it('la melodía va normal en tu promedio, más rápida si lo superas y más lenta si vas despacio', () => {
     expect(tempoFactor(35, 35)).toBe(1);
-    expect(tempoFactor(0, 35)).toBe(1);
-    expect(tempoFactor(45, 35)).toBeGreaterThan(1);
-    expect(tempoFactor(60, 35)).toBeGreaterThan(tempoFactor(45, 35));
-    expect(tempoFactor(500, 35)).toBeCloseTo(1.3, 5); // tope: +30%
+    expect(tempoFactor(70, 35)).toBeGreaterThan(1.3);
+    expect(tempoFactor(35 * 1.1, 35)).toBeGreaterThan(1.04); // sin zona muerta: hasta un 10 % se nota
+    expect(tempoFactor(35 * 0.9, 35)).toBeLessThan(0.97);
+    expect(tempoFactor(10, 35)).toBeLessThan(0.9);
+    expect(tempoFactor(500, 35)).toBeCloseTo(1.5, 5); // tope: +50 %
+    expect(tempoFactor(1, 35)).toBeCloseTo(IDLE_FACTOR, 1); // piso: -20 %
   });
 
-  it('calcula los PPM recientes con la ventana de 5 s', () => {
+  it('el tempo sube de forma continua con la velocidad', () => {
+    const speeds = [18, 24, 30, 35, 40, 48, 56, 64];
+    const factors = speeds.map((w) => tempoFactor(w, 35));
+    for (let i = 1; i < factors.length; i += 1) expect(factors[i]).toBeGreaterThan(factors[i - 1]);
+  });
+
+  it('sin velocidad medida se calma, y sin promedio válido queda normal', () => {
+    expect(tempoFactor(0, 35)).toBe(IDLE_FACTOR);
+    expect(tempoFactor(40, 0)).toBe(1);
+    expect(tempoFactor(NaN, 35)).toBe(IDLE_FACTOR);
+  });
+
+  it('calcula los PPM recientes sobre el tramo realmente tecleado', () => {
     const now = 100_000;
-    const keys = Array.from({ length: 25 }, (_, i) => now - i * 100); // 25 aciertos en 2,5 s
-    expect(recentWpm(keys, now)).toBeCloseTo(60, 5); // 25/5 palabras en 5 s = 60 PPM
+    const keys = Array.from({ length: 25 }, (_, i) => now - i * 100); // 25 aciertos en 2,4 s
+    expect(recentWpm(keys, now)).toBeCloseTo(125, 0); // 25 letras / 5 = 5 palabras en 2,4 s
     expect(recentWpm([now - 9000], now)).toBe(0); // fuera de la ventana
+    expect(recentWpm([], now)).toBe(0);
+    // Un solo golpe reciente no se dispara: se mide sobre un mínimo de 1,5 s.
+    expect(recentWpm([now], now)).toBeCloseTo(8, 0);
   });
 
   it('el ambiente depende de los efectos: hechizo > ventaja > normal', () => {
@@ -198,20 +214,129 @@ describe('GameAudio', () => {
     expect(ctx.oscillators.length).toBeGreaterThan(0);
   });
 
-  it('la melodía acelera cuando escribes por encima de tu promedio', () => {
+  // Teclea `perSec` aciertos por segundo durante `seconds`, avanzando el reloj del audio y el de las teclas.
+  const typeAt = (perSec, seconds) => {
+    const gap = 1000 / perSec;
+    for (let t = 0; t < seconds * 1000; t += 25) {
+      if (t % gap < 25) engine.keystroke(true);
+      now += 25;
+      ctx.currentTime += 0.025;
+      vi.advanceTimersByTime(25);
+    }
+  };
+
+  it('la melodía acelera cuando escribes por encima de tu promedio y se calma al parar', () => {
     engine.setBaseline(30);
     engine.unlock();
-    expect(engine.targetFactor()).toBe(1);
-    for (let i = 0; i < 40; i += 1) engine.keystroke(true); // 40 aciertos en 5 s = 96 PPM
-    expect(engine.targetFactor()).toBeGreaterThan(1.1);
+    expect(engine.targetFactor()).toBe(IDLE_FACTOR); // aún no has tecleado
+
+    for (let i = 0; i < 40; i += 1) engine.keystroke(true);
+    expect(engine.targetFactor()).toBeGreaterThan(1.3);
 
     engine.startMusic();
     runFor(3000);
-    expect(engine.bpm).toBeGreaterThan(BASE_BPM * 1.05);
+    expect(engine.bpm).toBeGreaterThan(BASE_BPM * 1.2);
 
-    now += 20_000; // dejas de escribir: vuelve al ritmo normal
-    runFor(12_000);
-    expect(engine.bpm).toBeCloseTo(BASE_BPM, 0);
+    now += 20_000; // dejas de escribir: la música se calma
+    runFor(6000);
+    expect(engine.bpm).toBeLessThan(BASE_BPM * 0.9);
+  });
+
+  it('se nota la diferencia entre ir lento, en tu promedio y rápido', () => {
+    engine.setBaseline(40); // 40 PPM = 3,3 letras por segundo
+    engine.unlock();
+    engine.startMusic();
+    const bpmAt = (perSec) => {
+      typeAt(perSec, 8);
+      return engine.bpm;
+    };
+    const slow = bpmAt(1.6); // ~19 PPM
+    const normal = bpmAt(3.3); // ~40 PPM
+    const fast = bpmAt(6.6); // ~80 PPM
+    expect(slow).toBeLessThan(BASE_BPM * 0.93);
+    expect(normal).toBeGreaterThan(BASE_BPM * 0.96);
+    expect(normal).toBeLessThan(BASE_BPM * 1.06);
+    expect(fast).toBeGreaterThan(BASE_BPM * 1.3);
+    expect(fast - normal).toBeGreaterThan(25);
+    expect(normal - slow).toBeGreaterThan(8);
+  });
+
+  it('reacciona en pocos segundos al cambiar de ritmo', () => {
+    engine.setBaseline(40);
+    engine.unlock();
+    engine.startMusic();
+    typeAt(3.3, 6);
+    const before = engine.bpm;
+    typeAt(8, 3); // aceleras
+    expect(engine.bpm).toBeGreaterThan(before + 20);
+  });
+
+  it('si vas rápido se suma un platillo suave; a tu ritmo normal no', () => {
+    const hats = (perSec) => {
+      const c = mockContext();
+      let hatCount = 0;
+      const origin = c.createBufferSource;
+      c.createBufferSource = () => {
+        hatCount += 1;
+        return origin();
+      };
+      const clock = { t: 100_000 };
+      const e = new GameAudio({ ctxFactory: () => c, now: () => clock.t });
+      e.setBaseline(40);
+      e.unlock();
+      e.startMusic();
+      const gap = 1000 / perSec;
+      for (let t = 0; t < 8000; t += 25) {
+        if (t % gap < 25) e.keys.push(clock.t);
+        clock.t += 25;
+        c.currentTime += 0.025;
+        vi.advanceTimersByTime(25);
+      }
+      e.stopMusic();
+      return hatCount;
+    };
+    expect(hats(3.3)).toBe(0);
+    expect(hats(8)).toBeGreaterThan(3);
+  });
+
+  it('más rápido suena más fuerte y brillante; más lento, más suave', () => {
+    const levels = (perSec) => {
+      const c = mockContext();
+      const gains = [];
+      const cutoffs = [];
+      const og = c.createGain;
+      c.createGain = () => {
+        const g = og();
+        g.gain.linearRampToValueAtTime = (v) => gains.push(v);
+        return g;
+      };
+      const of = c.createBiquadFilter;
+      c.createBiquadFilter = () => {
+        const f = of();
+        Object.defineProperty(f.frequency, 'value', { set: (v) => cutoffs.push(v), get: () => 0 });
+        return f;
+      };
+      const clock = { t: 100_000 };
+      const e = new GameAudio({ ctxFactory: () => c, now: () => clock.t });
+      e.setBaseline(40);
+      e.unlock();
+      e.startMusic();
+      const gap = 1000 / perSec;
+      for (let t = 0; t < 8000; t += 25) {
+        if (t % gap < 25) e.keys.push(clock.t);
+        clock.t += 25;
+        c.currentTime += 0.025;
+        vi.advanceTimersByTime(25);
+      }
+      e.stopMusic();
+      const tail = (a) => a.slice(-40);
+      const avg = (a) => a.reduce((x, y) => x + y, 0) / a.length;
+      return { gain: avg(tail(gains)), cutoff: avg(tail(cutoffs)) };
+    };
+    const slow = levels(1.5);
+    const fast = levels(8);
+    expect(fast.gain).toBeGreaterThan(slow.gain);
+    expect(fast.cutoff).toBeGreaterThan(slow.cutoff);
   });
 
   it('el ambiente cambia el timbre de las notas', () => {

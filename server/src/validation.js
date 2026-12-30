@@ -20,6 +20,21 @@ export function sanitizeName(raw) {
   return name;
 }
 
+export const CHAT_MAX = 200;
+
+// Mensaje de chat: sin caracteres de control, espacios colapsados y con tope de longitud.
+export function sanitizeChat(raw) {
+  if (typeof raw !== 'string') throw new RoomError('BAD_INPUT', 'Mensaje no válido.');
+  const text = raw
+    .replace(/[\p{Cc}\p{Cf}]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, CHAT_MAX)
+    .trim();
+  if (!text) throw new RoomError('EMPTY', 'Escribe un mensaje.');
+  return text;
+}
+
 export function normalizeCode(raw) {
   if (typeof raw !== 'string') throw new RoomError('BAD_CODE', 'Código de sala no válido.');
   const code = raw.trim().toUpperCase();

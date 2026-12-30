@@ -4,11 +4,11 @@ import { TIME_MODE_CPS, pickText } from '@typing/shared';
 import { loadSettings, saveSettings } from '../storage.js';
 import SoundControl from '../components/SoundControl.jsx';
 import TypingBoard from '../components/TypingBoard.jsx';
-import SettingsPill from '../components/SettingsPill.jsx';
+import SettingsPill, { SettingsDialog } from '../components/SettingsPill.jsx';
 import { SoloResults } from '../components/Results.jsx';
 import { useTypingGame } from '../hooks/useTypingGame.js';
 
-function SoloGame({ text, settings, onRestart, onSettings, onHome }) {
+function SoloGame({ text, settings, paused, onRestart, onOpenSettings, onHome }) {
   const game = useTypingGame({ text, mode: settings.mode, durationSec: settings.duration, errorMode: settings.errorMode });
 
   if (game.done) {
@@ -22,7 +22,8 @@ function SoloGame({ text, settings, onRestart, onSettings, onHome }) {
       onKey={game.onKey}
       onBackspace={game.onBackspace}
       onRestart={onRestart}
-      footerExtra={<SettingsPill settings={settings} onChange={onSettings} />}
+      autoFocus={!paused}
+      footerExtra={<SettingsPill settings={settings} onOpen={onOpenSettings} />}
     />
   );
 }
@@ -31,6 +32,12 @@ export default function Solo() {
   const navigate = useNavigate();
   const [settings, setSettings] = useState(() => loadSettings('solo'));
   const [round, setRound] = useState(0);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const updateSettings = (patch) => {
+    const next = { ...settings, ...patch };
+    setSettings(next);
+    saveSettings('solo', next);
+  };
 
   const text = useMemo(
     () =>
@@ -57,13 +64,13 @@ export default function Solo() {
         text={text}
         settings={settings}
         onRestart={() => setRound((r) => r + 1)}
-        onSettings={(patch) => {
-          const next = { ...settings, ...patch };
-          setSettings(next);
-          saveSettings('solo', next);
-        }}
+        paused={settingsOpen}
+        onOpenSettings={() => setSettingsOpen(true)}
         onHome={() => navigate('/')}
       />
+      {settingsOpen && (
+        <SettingsDialog settings={settings} onChange={updateSettings} onClose={() => setSettingsOpen(false)} />
+      )}
     </main>
   );
 }

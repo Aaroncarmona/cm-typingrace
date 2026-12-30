@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { initials } from '../initials.js';
-import { foldChar, isSpecialChar } from '@typing/shared';
+import { cursorOf, foldChar, isSpecialChar } from '@typing/shared';
 import { scrambleDisplay } from '../scramble.js';
 
 /**
@@ -26,6 +26,7 @@ export default function TypingBoard({
   goldLost = null,
   easy = false,
   dotPending = false,
+  autoFocus = true,
 }) {
   const inputRef = useRef(null);
   const textRef = useRef(null);
@@ -41,11 +42,11 @@ export default function TypingBoard({
     if (!anchor) return;
     const lineHeight = parseFloat(getComputedStyle(el).lineHeight) || 0;
     setOffset(Math.max(0, anchor.offsetTop - lineHeight));
-  }, [state.pos, text]);
+  }, [state.pos, state.pend, text]);
 
   useLayoutEffect(() => {
-    if (!disabled) inputRef.current?.focus();
-  }, [disabled]);
+    if (!disabled && autoFocus) inputRef.current?.focus();
+  }, [disabled, autoFocus]);
 
   const feed = (value) => {
     for (const ch of value) onKey(ch);
@@ -98,19 +99,27 @@ export default function TypingBoard({
     return map;
   }, [gold, text]);
 
-  let shown = scramble ? scrambleDisplay(text, state.pos) : null;
+  // En edclub el cursor puede ir por delante de `pos` (el prefijo correcto).
+  const cursor = cursorOf(state);
+  let shown = scramble ? scrambleDisplay(text, cursor) : null;
   if (easy) {
     // Modo fácil: lo que falta por escribir se muestra en minúsculas y sin tildes.
-    shown = (shown ?? text.split('')).map((c, i) => (i >= state.pos && !isSpecialChar(c) ? foldChar(c) : c));
+    shown = (shown ?? text.split('')).map((c, i) => (i >= cursor && !isSpecialChar(c) ? foldChar(c) : c));
   }
   const chars = [];
   for (let i = 0; i < text.length; i += 1) {
-    const isCurrent = i === state.pos;
-    let cls = i < state.pos ? 'ch ok' : 'ch';
+    const isCurrent = i === cursor;
+    let cls = 'ch';
+    if (i < state.pos) cls += state.dirty?.has(i) ? ' ok fixed' : ' ok'; // amarillo si lo corregiste, verde si acertaste a la primera
+    else if (i < cursor) {
+      // edclub: lo escrito por delante de `pos`; las letras malas siguen en rojo hasta corregirlas
+      if (state.pend[i - state.pos] === 'w') cls += ' bad';
+      else cls += state.dirty?.has(i) ? ' ok fixed' : ' ok';
+    }
     if (isCurrent && state.error) cls += ' bad';
     if (isCurrent && !disabled) cls += ' cursor';
-    if (fog && i > state.pos) cls += ' fogged';
-    if (easy && i >= state.pos && isSpecialChar(text[i])) cls += ' skippable';
+    if (fog && i > cursor) cls += ' fogged';
+    if (easy && i >= cursor && isSpecialChar(text[i])) cls += ' skippable';
     const g = goldAt[i];
     if (g >= 0) cls += goldLost?.has(g) ? ' gold lost' : ' gold';
     chars.push(
@@ -121,7 +130,7 @@ export default function TypingBoard({
       </span>,
     );
   }
-  const atEnd = state.pos >= text.length;
+  const atEnd = cursor >= text.length;
   chars.push(
     <span key="end" className="ch end" data-index={text.length} {...(atEnd ? { 'data-anchor': '' } : {})}>
       {renderRemotes(text.length)}

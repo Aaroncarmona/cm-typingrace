@@ -28,6 +28,7 @@ describe('validation', () => {
     expect(mergeSettings(base, { mode: 'time', duration: 30 })).toMatchObject({ mode: 'time', duration: 30 });
     expect(mergeSettings(base, { errorMode: 'retype' }).errorMode).toBe('retype');
     expect(() => mergeSettings(base, { errorMode: 'x' })).toThrow();
+    expect(mergeSettings(base, { errorMode: 'edclub' }).errorMode).toBe('edclub');
     expect(mergeSettings(base, { powersEnabled: false }).powersEnabled).toBe(false);
     expect(mergeSettings(base, { powers: ['freeze', 'jump', 'jump'] }).powers).toEqual(['jump', 'freeze']);
     expect(() => mergeSettings(base, { powersEnabled: 'si' })).toThrow();
@@ -478,5 +479,186 @@ describe('Room: poderes', () => {
   it('no se puede usar un poder fuera de la partida', () => {
     room.players.get('a').power = 'jump';
     expect(() => room.usePower('a')).toThrow();
+  });
+});
+
+describe('Online: salas públicas', () => {
+  let m;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    m = new RoomManager();
+  });
+  afterEach(() => {
+    m.dispose();
+    vi.useRealTimers();
+  });
+
+  it('el emparejamiento rápido crea una sala pública si no hay ninguna', () => {
+    const room = m.quickMatch('a', 'Ana', { mode: 'time', duration: 30 });
+    expect(room.public).toBe(true);
+    expect(room.settings).toMatchObject({ mode: 'time', duration: 30 });
+    expect(room.hostId).toBe('a');
+  });
+
+  it('los siguientes jugadores entran a la misma sala pública', () => {
+    const a = m.quickMatch('a', 'Ana');
+    const b = m.quickMatch('b', 'Beto', { mode: 'time' }); // sus ajustes no cambian la sala existente
+    expect(b.code).toBe(a.code);
+    expect(a.settings.mode).toBe('race');
+    expect(a.players.size).toBe(2);
+  });
+
+  it('prefiere la sala en espera con más gente', () => {
+    const r1 = m.quickMatch('a', 'A');
+    r1.setSettings('a', {});
+    for (let i = 0; i < 8; i += 1) if (i > 0) m.join(r1.code, `x${i}`, `X${i}`);
+    expect(r1.players.size).toBe(8);
+    const r2 = m.quickMatch('b', 'B'); // r1 está llena: se crea otra
+    expect(r2.code).not.toBe(r1.code);
+    const r3 = m.quickMatch('c', 'C');
+    expect(r3.code).toBe(r2.code);
+  });
+
+  it('no mete a nadie en salas privadas ni en partidas en curso', () => {
+    const priv = m.create('p', 'Priv');
+    const pub = m.quickMatch('a', 'Ana');
+    expect(pub.code).not.toBe(priv.code);
+    m.join(pub.code, 'b', 'Beto');
+    pub.start('a');
+    expect(pub.phase).toBe('countdown');
+    const other = m.quickMatch('c', 'Carla');
+    expect(other.code).not.toBe(pub.code);
+    expect(other.public).toBe(true);
+  });
+
+  it('no puedes buscar partida si ya estás en una sala', () => {
+    m.quickMatch('a', 'Ana');
+    expect(() => m.quickMatch('a', 'Ana')).toThrow(/Ya estás/);
+    expect(() => m.quickMatch('z', '   ')).toThrow();
+  });
+
+  it('cuenta los jugadores en línea y las salas esperando', () => {
+    expect(m.onlineInfo()).toEqual({ players: 0, lobbies: 0 });
+    const a = m.quickMatch('a', 'Ana');
+    m.quickMatch('b', 'Beto');
+    m.create('p', 'Privado'); // no cuenta
+    expect(m.onlineInfo()).toEqual({ players: 2, lobbies: 1 });
+    a.start('a');
+    expect(m.onlineInfo()).toEqual({ players: 2, lobbies: 0 });
+    m.leave('a');
+    m.leave('b');
+    expect(m.onlineInfo()).toEqual({ players: 0, lobbies: 0 });
+  });
+
+  it('la partida empieza cuando todos están listos (mínimo 2 jugadores)', () => {
+    const room = m.quickMatch('a', 'Ana');
+    room.setReady('a', true);
+    expect(room.phase).toBe('lobby'); // solo con 1 jugador no arranca
+    m.join(room.code, 'b', 'Beto');
+    expect(room.phase).toBe('lobby'); // Beto aún no confirmó
+    room.setReady('b', true);
+    expect(room.phase).toBe('countdown');
+    vi.advanceTimersByTime(3000);
+    expect(room.phase).toBe('playing');
+  });
+
+  it('si alguien no confirma, arranca sola a los 30 s con 2 o más jugadores', () => {
+    const room = m.quickMatch('a', 'Ana');
+    expect(room.toPublic().autoStartInMs).toBeNull(); // 1 jugador: sin temporizador
+    m.join(room.code, 'b', 'Beto');
+    expect(room.toPublic().autoStartInMs).toBe(30_000);
+    vi.advanceTimersByTime(29_999);
+    expect(room.phase).toBe('lobby');
+    vi.advanceTimersByTime(1);
+    expect(room.phase).toBe('countdown');
+    expect(room.toPublic().autoStartInMs).toBeNull();
+  });
+
+  it('el temporizador se cancela si te quedas solo', () => {
+    const room = m.quickMatch('a', 'Ana');
+    m.join(room.code, 'b', 'Beto');
+    m.leave('b');
+    expect(room.toPublic().autoStartInMs).toBeNull();
+    vi.advanceTimersByTime(60_000);
+    expect(room.phase).toBe('lobby');
+  });
+
+  it('si el único que no estaba listo se va, la sala arranca', () => {
+    const room = m.quickMatch('a', 'Ana');
+    m.join(room.code, 'b', 'Beto');
+    m.join(room.code, 'c', 'Carla');
+    room.setReady('a', true);
+    room.setReady('b', true);
+    expect(room.phase).toBe('lobby');
+    m.leave('c');
+    expect(room.phase).toBe('countdown');
+  });
+
+  it('cambiar los ajustes hace que todos vuelvan a confirmar', () => {
+    const room = m.quickMatch('a', 'Ana');
+    m.join(room.code, 'b', 'Beto');
+    m.join(room.code, 'c', 'Carla');
+    room.setReady('a', true);
+    room.setReady('b', true);
+    room.setSettings('a', { mode: 'time' });
+    expect([...room.players.values()].some((p) => p.ready)).toBe(false);
+    expect(room.phase).toBe('lobby');
+  });
+
+  it('se puede quitar el "listo"', () => {
+    const room = m.quickMatch('a', 'Ana');
+    m.join(room.code, 'b', 'Beto');
+    m.join(room.code, 'c', 'Carla');
+    room.setReady('a', true);
+    room.setReady('a', false);
+    expect(room.players.get('a').ready).toBe(false);
+  });
+
+  it('"listo" solo funciona en salas públicas y en el lobby', () => {
+    const priv = m.create('p', 'Priv');
+    expect(() => priv.setReady('p', true)).toThrow(/públicas/);
+    expect(() => priv.setReady('zzz', true)).toThrow();
+    const room = m.quickMatch('a', 'Ana');
+    m.join(room.code, 'b', 'Beto');
+    room.start('a');
+    expect(() => room.setReady('a', true)).toThrow();
+  });
+
+  it('el anfitrión necesita 2 jugadores para iniciar una sala pública, pero no una privada', () => {
+    const pub = m.quickMatch('a', 'Ana');
+    expect(() => pub.start('a')).toThrow(/al menos 2/);
+    m.join(pub.code, 'b', 'Beto');
+    expect(() => pub.start('a')).not.toThrow();
+    const priv = m.create('p', 'Priv');
+    expect(() => priv.start('p')).not.toThrow();
+  });
+
+  it('las salas privadas no tienen temporizador ni arranque automático', () => {
+    const priv = m.create('p', 'Priv');
+    m.join(priv.code, 'q', 'Otro');
+    expect(priv.toPublic()).toMatchObject({ public: false, autoStartInMs: null });
+    vi.advanceTimersByTime(120_000);
+    expect(priv.phase).toBe('lobby');
+  });
+
+  it('tras la partida vuelve al lobby y todos deben confirmar la revancha', () => {
+    const room = m.quickMatch('a', 'Ana');
+    m.join(room.code, 'b', 'Beto');
+    room.setReady('a', true);
+    room.setReady('b', true);
+    vi.advanceTimersByTime(3000);
+    room.finish();
+    room.backToLobby('a');
+    expect(room.phase).toBe('lobby');
+    expect([...room.players.values()].every((p) => p.ready === false)).toBe(true);
+    expect(room.toPublic().autoStartInMs).toBe(30_000);
+  });
+
+  it('el estado público muestra quién está listo', () => {
+    const room = m.quickMatch('a', 'Ana');
+    m.join(room.code, 'b', 'Beto');
+    room.setReady('b', true);
+    expect(room.toPublic().players.map((p) => [p.name, p.ready])).toEqual([['Ana', false], ['Beto', true]]);
+    expect(room.toPublic().public).toBe(true);
   });
 });

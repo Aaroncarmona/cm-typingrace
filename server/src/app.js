@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createServer } from 'node:http';
 import express from 'express';
 import { Server } from 'socket.io';
+import { GlobalChat } from './chat.js';
 import { RoomManager } from './rooms.js';
 import { registerSockets } from './sockets.js';
 
@@ -32,13 +33,15 @@ export function createGameServer({ clientDist, now, rng } = {}) {
       else if (type === 'power') io.to(code).emit('game:power', payload);
     },
   });
-  registerSockets(io, manager);
+  const chat = new GlobalChat({ now });
+  registerSockets(io, manager, chat);
 
   return {
     app,
     httpServer,
     io,
     manager,
+    chat,
     listen: (port, host) =>
       new Promise((resolve) => {
         httpServer.listen(port, host, () => resolve(httpServer.address().port));

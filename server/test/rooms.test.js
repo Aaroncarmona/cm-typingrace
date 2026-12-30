@@ -1,0 +1,482 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { Room, RoomManager } from '../src/rooms.js';
+import { sanitizeName, normalizeCode, mergeSettings, createRateLimiter } from '../src/validation.js';
+
+const seqRng = (...vals) => {
+  let i = 0;
+  return () => vals[i++ % vals.length];
+};
+
+describe('validation', () => {
+  it('sanitizeName limpia y limita', () => {
+    expect(sanitizeName('  Ana   María \n')).toBe('Ana María');
+    expect(sanitizeName('x'.repeat(40))).toHaveLength(16);
+    expect(() => sanitizeName('   ')).toThrow();
+    expect(() => sanitizeName(42)).toThrow();
+    expect(() => sanitizeName('\u0000\u0007')).toThrow();
+  });
+
+  it('normalizeCode acepta 4 letras', () => {
+    expect(normalizeCode(' abcd ')).toBe('ABCD');
+    expect(() => normalizeCode('ab1d')).toThrow();
+    expect(() => normalizeCode('ABCDE')).toThrow();
+    expect(() => normalizeCode(null)).toThrow();
+  });
+
+  it('mergeSettings valida valores', () => {
+    const base = { mode: 'race', lang: 'es', level: 'principiante', duration: 60 };
+    expect(mergeSettings(base, { mode: 'time', duration: 30 })).toMatchObject({ mode: 'time', duration: 30 });
+    expect(mergeSettings(base, { errorMode: 'retype' }).errorMode).toBe('retype');
+    expect(() => mergeSettings(base, { errorMode: 'x' })).toThrow();
+    expect(mergeSettings(base, { powersEnabled: false }).powersEnabled).toBe(false);
+    expect(mergeSettings(base, { powers: ['freeze', 'jump', 'jump'] }).powers).toEqual(['jump', 'freeze']);
+    expect(() => mergeSettings(base, { powersEnabled: 'si' })).toThrow();
+    expect(() => mergeSettings(base, { powers: ['laser'] })).toThrow();
+    expect(() => mergeSettings(base, { powers: 'jump' })).toThrow();
+    expect(() => mergeSettings(base, { duration: 45 })).toThrow();
+    expect(() => mergeSettings(base, { mode: 'x' })).toThrow();
+    expect(() => mergeSettings(base, null)).toThrow();
+  });
+
+  it('rate limiter corta al pasar el límite', () => {
+    let t = 0;
+    const allow = createRateLimiter({ limit: 2, windowMs: 1000, now: () => t });
+    expect([allow('a'), allow('a'), allow('a')]).toEqual([true, true, false]);
+    t = 1000;
+    expect(allow('a')).toBe(true);
+  });
+});
+
+describe('RoomManager', () => {
+  let m;
+  beforeEach(() => {
+    m = new RoomManager();
+  });
+
+  it('crea sala con código de 4 letras y anfitrión', () => {
+    const room = m.create('s1', 'Ana');
+    expect(room.code).toMatch(/^[A-Z]{4}$/);
+    expect(room.hostId).toBe('s1');
+  });
+
+  it('crea la sala con los últimos ajustes del anfitrión', () => {
+    const room = m.create('s1', 'Ana', { mode: 'time', duration: 30, lang: 'en', powersEnabled: false, powers: ['fog'] });
+    expect(room.settings).toMatchObject({ mode: 'time', duration: 30, lang: 'en', powersEnabled: false, powers: ['fog'] });
+  });
+
+  it('ignora ajustes inválidos al crear la sala', () => {
+    const room = m.create('s1', 'Ana', { mode: 'x', duration: 45 });
+    expect(room.settings).toMatchObject({ mode: 'race', duration: 60 });
+    expect(m.create('s2', 'Beto', 'nada').settings.mode).toBe('race');
+  });
+
+  it('no repite códigos', () => {
+    const m2 = new RoomManager({ rng: seqRng(0, 0, 0, 0, 0.5, 0.5, 0.5, 0.5) });
+    const a = m2.create('s1', 'A');
+    const b = m2.create('s2', 'B');
+    expect(a.code).not.toBe(b.code);
+  });
+
+  it('une jugadores, asigna colores distintos y evita nombres repetidos', () => {
+    const room = m.create('s1', 'Ana');
+    m.join(room.code.toLowerCase(), 's2', 'Ana');
+    const players = [...room.players.values()];
+    expect(players.map((p) => p.name)).toEqual(['Ana', 'Ana 2']);
+    expect(new Set(players.map((p) => p.color)).size).toBe(2);
+  });
+
+  it('rechaza sala inexistente, llena y partida en curso', () => {
+    expect(() => m.join('ZZZZ', 's9', 'X')).toThrow(/no existe/);
+    const room = m.create('s1', 'P1');
+    for (let i = 2; i <= 8; i += 1) m.join(room.code, `s${i}`, `P${i}`);
+    expect(() => m.join(room.code, 's9', 'P9')).toThrow(/llena/);
+
+    vi.useFakeTimers();
+    room.start('s1');
+    m.leave('s8');
+    expect(() => m.join(room.code, 's10', 'Tarde')).toThrow(/en curso/);
+    vi.useRealTimers();
+    room.dispose();
+  });
+
+  it('traspasa el anfitrión y borra la sala vacía', () => {
+    const room = m.create('s1', 'A');
+    m.join(room.code, 's2', 'B');
+    m.leave('s1');
+    expect(room.hostId).toBe('s2');
+    m.leave('s2');
+    expect(m.rooms.size).toBe(0);
+    expect(m.roomOf('s2')).toBeNull();
+  });
+
+  it('no permite estar en dos salas', () => {
+    const a = m.create('s1', 'A');
+    expect(() => m.create('s1', 'A')).toThrow();
+    const b = m.create('s2', 'B');
+    expect(() => m.join(b.code, 's1', 'A')).toThrow();
+    expect(a.code).not.toBe(b.code);
+  });
+});
+
+describe('Room: partida', () => {
+  let room, events, clock;
+  const typeAll = (id, pos = room.text.length, extra = {}) =>
+    room.progress(id, { pos, errors: 0, keystrokes: pos, ...extra });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    clock = 0;
+    events = [];
+    room = new Room('ABCD', { now: () => clock, onEvent: (t, p) => events.push([t, p]) });
+    room.addPlayer('a', 'Ana');
+    room.addPlayer('b', 'Beto');
+    room.addPlayer('c', 'Carla');
+  });
+  afterEach(() => {
+    room.dispose();
+    vi.useRealTimers();
+  });
+
+  const begin = () => {
+    room.start('a');
+    vi.advanceTimersByTime(3000);
+  };
+  const advance = (ms) => {
+    clock += ms;
+    vi.advanceTimersByTime(ms);
+  };
+
+  it('solo el anfitrión cambia ajustes e inicia', () => {
+    expect(() => room.setSettings('b', { mode: 'time' })).toThrow(/anfitrión/);
+    expect(() => room.start('b')).toThrow(/anfitrión/);
+    room.setSettings('a', { mode: 'time', duration: 30 });
+    expect(room.settings).toMatchObject({ mode: 'time', duration: 30 });
+  });
+
+  it('cuenta regresiva de 3 s y luego playing con el mismo texto', () => {
+    room.start('a');
+    expect(room.phase).toBe('countdown');
+    expect(room.toPublic().text).toBe(room.text);
+    vi.advanceTimersByTime(2999);
+    expect(room.phase).toBe('countdown');
+    vi.advanceTimersByTime(1);
+    expect(room.phase).toBe('playing');
+  });
+
+  it('no acepta ajustes durante la partida', () => {
+    begin();
+    expect(() => room.setSettings('a', { mode: 'time' })).toThrow();
+  });
+
+  it('modo Tiempo genera texto suficientemente largo', () => {
+    room.setSettings('a', { mode: 'time', duration: 120 });
+    room.start('a');
+    expect(room.text.length).toBeGreaterThanOrEqual(120 * 12);
+  });
+
+  it('ignora progreso inválido o imposible', () => {
+    begin();
+    room.progress('a', { pos: 'x', errors: 0, keystrokes: 0 });
+    room.progress('a', { pos: -1, errors: 0, keystrokes: 0 });
+    room.progress('a', { pos: 5, errors: 9, keystrokes: 5 });
+    room.progress('a', { pos: room.text.length + 1, errors: 0, keystrokes: 999 });
+    room.progress('a', { pos: 100, errors: 0, keystrokes: 100 }); // 100 caracteres en 0 s
+    room.progress('a', null);
+    expect(room.players.get('a').pos).toBe(0);
+  });
+
+  it('el progreso no retrocede y se reenvía', () => {
+    begin();
+    advance(60000);
+    room.progress('a', { pos: 10, errors: 1, keystrokes: 12 });
+    room.progress('a', { pos: 5, errors: 1, keystrokes: 12 });
+    expect(room.players.get('a').pos).toBe(10);
+    expect(events.filter(([t]) => t === 'progress')).toHaveLength(1);
+  });
+
+  it('Carrera: ranking por orden de llegada y fin cuando todos terminan', () => {
+    begin();
+    advance(60000);
+    typeAll('b');
+    advance(5000);
+    typeAll('a');
+    advance(2000);
+    expect(room.phase).toBe('playing');
+    room.progress('c', { pos: 20, errors: 0, keystrokes: 20 });
+    typeAll('c');
+    expect(room.phase).toBe('results');
+    expect(room.results.map((r) => [r.name, r.rank, r.finished])).toEqual([
+      ['Beto', 1, true],
+      ['Ana', 2, true],
+      ['Carla', 3, true],
+    ]);
+    expect(room.results[0].wpm).toBeGreaterThan(0);
+  });
+
+  it('Carrera: cierra 30 s después del primer finalista', () => {
+    begin();
+    advance(60000);
+    typeAll('a');
+    room.progress('b', { pos: 30, errors: 2, keystrokes: 40 });
+    advance(29999);
+    expect(room.phase).toBe('playing');
+    advance(1);
+    expect(room.phase).toBe('results');
+    expect(room.results.map((r) => r.name)).toEqual(['Ana', 'Beto', 'Carla']);
+    expect(room.results[1]).toMatchObject({ finished: false, pos: 30, accuracy: 95 });
+  });
+
+  it('Tiempo: el servidor corta al agotarse el reloj y ordena por caracteres', () => {
+    room.setSettings('a', { mode: 'time', duration: 30 });
+    begin();
+    advance(10000);
+    room.progress('a', { pos: 100, errors: 0, keystrokes: 100 });
+    room.progress('b', { pos: 150, errors: 10, keystrokes: 160 });
+    room.progress('c', { pos: 150, errors: 0, keystrokes: 150 });
+    advance(19999);
+    expect(room.phase).toBe('playing');
+    advance(1);
+    expect(room.phase).toBe('results');
+    expect(room.results.map((r) => r.name)).toEqual(['Carla', 'Beto', 'Ana']); // desempate: precisión
+    expect(room.results[2].wpm).toBe(40); // 100 / 5 / 0,5 min
+  });
+
+  it('si los jugadores restantes ya terminaron, la partida cierra al salir el último rezagado', () => {
+    begin();
+    advance(60000);
+    typeAll('a');
+    typeAll('b');
+    expect(room.phase).toBe('playing');
+    room.removePlayer('c');
+    expect(room.phase).toBe('results');
+    expect(room.results).toHaveLength(2);
+  });
+
+  it('revancha: vuelve al lobby con jugadores reiniciados y permite otra partida', () => {
+    begin();
+    advance(60000);
+    typeAll('a');
+    typeAll('b');
+    typeAll('c');
+    expect(room.phase).toBe('results');
+    expect(() => room.backToLobby('zzz')).toThrow();
+    room.backToLobby('b');
+    expect(room.phase).toBe('lobby');
+    expect(room.toPublic().text).toBeNull();
+    expect(room.players.get('a')).toMatchObject({ pos: 0, finishedMs: null });
+    room.start('a');
+    expect(room.phase).toBe('countdown');
+  });
+
+  it('no se puede volver al lobby en mitad de la partida', () => {
+    begin();
+    expect(() => room.backToLobby('a')).toThrow();
+  });
+
+  it('permite unirse mientras se ven los resultados', () => {
+    begin();
+    advance(60000);
+    typeAll('a');
+    typeAll('b');
+    typeAll('c');
+    expect(room.phase).toBe('results');
+    expect(() => room.addPlayer('d', 'Dani')).not.toThrow();
+  });
+});
+
+describe('Room: poderes', () => {
+  let room, events, clock;
+  const prog = (id, pos, errors = 0) => room.progress(id, { pos, errors, keystrokes: pos + errors });
+  const powerEvents = () => events.filter(([t]) => t === 'power').map(([, p]) => p);
+  const gold = (i) => room.gold[i];
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    clock = 0;
+    events = [];
+    room = new Room('POWR', { now: () => clock, onEvent: (t, p) => events.push([t, p]) });
+    room.addPlayer('a', 'Ana');
+    room.addPlayer('b', 'Beto');
+    room.addPlayer('c', 'Carla');
+  });
+  afterEach(() => {
+    room.dispose();
+    vi.useRealTimers();
+  });
+
+  const begin = (powers = ['jump'], extra = {}) => {
+    room.setSettings('a', { powers, level: 'avanzado', ...extra });
+    room.start('a');
+    vi.advanceTimersByTime(3000);
+    clock += 60000;
+    vi.advanceTimersByTime(60000);
+  };
+
+  it('marca frases doradas al iniciar y las comparte en el estado público', () => {
+    room.start('a');
+    expect(room.gold.length).toBeGreaterThan(0);
+    expect(room.toPublic().gold).toEqual(room.gold);
+    const [s, e] = gold(0);
+    expect(room.text.slice(s, e)).toMatch(/\p{L}{3,}/u);
+    expect(room.text.slice(s, e).split(' ')).toHaveLength(5);
+  });
+
+  it('sin poderes activados no hay frases doradas', () => {
+    room.setSettings('a', { powersEnabled: false });
+    room.start('a');
+    expect(room.gold).toEqual([]);
+  });
+
+  it('en el lobby no hay frases doradas visibles', () => {
+    expect(room.toPublic().gold).toEqual([]);
+  });
+
+  it('una frase dorada escrita sin fallos da un poder', () => {
+    begin(['jump']);
+    const [s, e] = gold(0);
+    prog('a', s + 1);
+    expect(room.players.get('a').power).toBeNull();
+    prog('a', e);
+    expect(room.players.get('a').power).toBe('jump');
+    expect(room.toPublic().players.find((p) => p.id === 'a').power).toBe('jump');
+  });
+
+  it('cada jugador gana la suya: que Ana la gane no se la quita a Beto', () => {
+    begin(['jump']);
+    const [, e] = gold(0);
+    prog('a', e);
+    prog('b', e);
+    expect(room.players.get('a').power).toBe('jump');
+    expect(room.players.get('b').power).toBe('jump');
+  });
+
+  it('un fallo dentro de la frase dorada la pierde', () => {
+    begin(['jump']);
+    const [s, e] = gold(0);
+    prog('a', s + 1);
+    prog('a', s + 2, 1);
+    prog('a', e, 1);
+    expect(room.players.get('a').power).toBeNull();
+  });
+
+  it('un fallo antes de la frase dorada no la afecta', () => {
+    begin(['jump']);
+    const [s, e] = gold(0);
+    prog('a', s - 1, 2);
+    prog('a', s + 1, 2);
+    prog('a', e, 2);
+    expect(room.players.get('a').power).toBe('jump');
+  });
+
+  it('si ya guardas un poder, la frase dorada no te da otro', () => {
+    begin(['jump']);
+    room.players.get('a').power = 'jump';
+    prog('a', gold(0)[1]);
+    room.usePower('a');
+    expect(room.players.get('a').power).toBeNull(); // se gastó y la dorada ya pasó
+  });
+
+  it('las siguientes frases doradas también dan poder', () => {
+    begin(['jump']);
+    prog('a', gold(0)[1]);
+    room.usePower('a');
+    prog('a', gold(1)[1]);
+    expect(room.players.get('a').power).toBe('jump');
+  });
+
+  it('una frase dorada saltada con Salto no da poder', () => {
+    begin(['jump']);
+    prog('a', gold(0)[1]);
+    room.usePower('a');
+    const [s, e] = gold(1);
+    prog('a', s - 5);
+    room.players.get('a').power = 'jump';
+    room.usePower('a'); // salta 12 caracteres y cubre la dorada
+    prog('a', Math.max(e, s - 5 + 12));
+    expect(room.players.get('a').power).toBeNull();
+  });
+
+  it('solo otorga poderes de la lista permitida', () => {
+    begin(['freeze']);
+    prog('a', gold(0)[1]);
+    expect(room.players.get('a').power).toBe('freeze');
+  });
+
+  it('usar un poder sin tenerlo da error', () => {
+    begin(['jump']);
+    expect(() => room.usePower('a')).toThrow(/ningún poder/);
+  });
+
+  it('Salto: emite el evento y permite avanzar más rápido que el tope normal', () => {
+    begin(['jump']);
+    room.players.get('a').power = 'jump';
+    room.usePower('a');
+    expect(powerEvents().at(-1)).toMatchObject({ by: 'a', targetId: 'a', power: 'jump', jumpChars: 12, blocked: false });
+    expect(room.players.get('a').allowance).toBe(12);
+    prog('a', 12);
+    expect(room.players.get('a').pos).toBe(12);
+  });
+
+  it('Escudo bloquea los hechizos mientras dura', () => {
+    begin(['shield']);
+    room.players.get('a').power = 'shield';
+    room.usePower('a');
+    expect(room.players.get('a').shieldUntil).toBeGreaterThan(clock);
+
+    room.removePlayer('c');
+    room.players.get('b').power = 'freeze';
+    room.players.get('a').pos = 50; // Ana va por delante de Beto
+    room.usePower('b');
+    expect(powerEvents().at(-1)).toMatchObject({ by: 'b', targetId: 'a', blocked: true });
+
+    clock += 16000; // el escudo expira
+    room.players.get('b').power = 'freeze';
+    room.usePower('b');
+    expect(powerEvents().at(-1)).toMatchObject({ targetId: 'a', blocked: false, power: 'freeze', durationMs: 2500 });
+  });
+
+  it('el hechizo apunta al rival más cercano por delante', () => {
+    begin(['fog']);
+    room.players.get('a').pos = 40;
+    room.players.get('b').pos = 60;
+    room.players.get('c').pos = 200;
+    room.players.get('a').power = 'fog';
+    room.usePower('a');
+    expect(powerEvents().at(-1)).toMatchObject({ targetId: 'b', targetName: 'Beto', power: 'fog' });
+  });
+
+  it('si vas primero, apunta al más cercano por detrás', () => {
+    begin(['fog']);
+    room.players.get('a').pos = 300;
+    room.players.get('b').pos = 10;
+    room.players.get('c').pos = 80;
+    room.players.get('a').power = 'fog';
+    room.usePower('a');
+    expect(powerEvents().at(-1).targetId).toBe('c');
+  });
+
+  it('sin rivales a quienes lanzar, el hechizo no se gasta', () => {
+    begin(['fog']);
+    room.removePlayer('b');
+    room.removePlayer('c');
+    room.players.get('a').power = 'fog';
+    expect(() => room.usePower('a')).toThrow(/rivales/);
+    expect(room.players.get('a').power).toBe('fog');
+  });
+
+  it('los poderes se reinician al volver al lobby', () => {
+    begin(['jump']);
+    room.players.get('a').power = 'jump';
+    room.players.get('a').shieldUntil = 99999;
+    prog('a', gold(0)[1]);
+    room.finish();
+    room.backToLobby('a');
+    expect(room.players.get('a')).toMatchObject({ power: null, shieldUntil: 0, allowance: 0, goldIdx: 0, goldBase: null });
+    expect(room.gold).toEqual([]);
+  });
+
+  it('no se puede usar un poder fuera de la partida', () => {
+    room.players.get('a').power = 'jump';
+    expect(() => room.usePower('a')).toThrow();
+  });
+});

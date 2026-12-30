@@ -1,0 +1,409 @@
+import {
+  COUNTDOWN_SECONDS,
+  MAX_PLAYERS,
+  POWERS,
+  RACE_GRACE_SECONDS,
+  TIME_MODE_CPS,
+  accuracy,
+  makeGoldWords,
+  pickText,
+  wpm,
+} from '@typing/shared';
+import { RoomError, initialSettings, mergeSettings, sanitizeName, normalizeCode } from './validation.js';
+
+const COLORS = ['#e5484d', '#3e63dd', '#f5a524', '#8e4ec6', '#12a594', '#e93d82', '#0090ff', '#978365'];
+const MAX_CPS = 30; // tope de caracteres por segundo aceptado como progreso legítimo
+const RACE_HARD_LIMIT_MS = 10 * 60 * 1000;
+const freshPowerState = () => ({
+  power: null,
+  shieldUntil: 0,
+  allowance: 0, // caracteres extra permitidos por el poder Salto
+  goldIdx: 0, // siguiente palabra dorada por resolver
+  goldBase: null, // errores acumulados al entrar en esa palabra
+  skipGoldBefore: 0, // las doradas que empiezan antes de aquí se saltaron con Salto
+});
+
+export class Room {
+  constructor(code, { onEvent = () => {}, now = Date.now, rng = Math.random } = {}) {
+    this.code = code;
+    this.onEvent = onEvent;
+    this.now = now;
+    this.rng = rng;
+    this.players = new Map();
+    this.hostId = null;
+    this.phase = 'lobby'; // lobby | countdown | playing | results
+    this.settings = initialSettings();
+    this.text = null;
+    this.gold = [];
+    this.startedAt = null;
+    this.endedAt = null;
+    this.results = null;
+    this.timers = {};
+  }
+
+  // ---------- jugadores ----------
+  addPlayer(id, rawName) {
+    const existing = this.players.get(id);
+    if (existing) return existing;
+    if (this.phase === 'countdown' || this.phase === 'playing') {
+      throw new RoomError('IN_PROGRESS', 'La partida ya está en curso. Inténtalo cuando termine.');
+    }
+    if (this.players.size >= MAX_PLAYERS) {
+      throw new RoomError('ROOM_FULL', `La sala está llena (máximo ${MAX_PLAYERS}).`);
+    }
+    const base = sanitizeName(rawName);
+    const taken = new Set([...this.players.values()].map((p) => p.name.toLowerCase()));
+    let name = base;
+    for (let n = 2; taken.has(name.toLowerCase()); n += 1) name = `${base.slice(0, 13)} ${n}`;
+
+    const usedColors = new Set([...this.players.values()].map((p) => p.color));
+    const color = COLORS.find((c) => !usedColors.has(c)) ?? COLORS[0];
+    const player = { id, name, color, pos: 0, errors: 0, keystrokes: 0, finishedMs: null, ...freshPowerState() };
+    this.players.set(id, player);
+    if (!this.hostId) this.hostId = id;
+    this.emitState();
+    return player;
+  }
+
+  removePlayer(id) {
+    if (!this.players.delete(id)) return this.players.size === 0;
+    if (this.players.size === 0) {
+      this.dispose();
+      return true;
+    }
+    if (this.hostId === id) this.hostId = this.players.keys().next().value;
+    if (this.phase === 'playing') this.checkEnd();
+    this.emitState();
+    return false;
+  }
+
+  // ---------- ajustes y arranque ----------
+  setSettings(id, patch) {
+    this.requireHost(id);
+    this.requirePhase('lobby');
+    this.settings = mergeSettings(this.settings, patch);
+    this.emitState();
+  }
+
+  start(id) {
+    this.requireHost(id);
+    this.requirePhase('lobby');
+    const { mode, lang, level, duration } = this.settings;
+    this.text = pickText({
+      lang,
+      level,
+      minLength: mode === 'time' ? duration * TIME_MODE_CPS : 0,
+      rng: this.rng,
+    });
+    this.gold = this.powersActive ? makeGoldWords(this.text, this.rng) : [];
+    this.resetPlayers();
+    this.results = null;
+    this.phase = 'countdown';
+    this.emitState();
+    this.timers.countdown = setTimeout(() => this.beginPlaying(), COUNTDOWN_SECONDS * 1000);
+  }
+
+  beginPlaying() {
+    this.phase = 'playing';
+    this.startedAt = this.now();
+    const { mode, duration } = this.settings;
+    const limit = mode === 'time' ? duration * 1000 : RACE_HARD_LIMIT_MS;
+    this.timers.end = setTimeout(() => this.finish(), limit);
+    this.emitState();
+    this.checkEnd(); // por si todos se fueron durante la cuenta regresiva
+  }
+
+  // ---------- progreso ----------
+  progress(id, data) {
+    const p = this.players.get(id);
+    if (!p || this.phase !== 'playing' || p.finishedMs !== null) return;
+    if (data === null || typeof data !== 'object') return;
+    const { pos, errors, keystrokes } = data;
+    if (![pos, errors, keystrokes].every(Number.isSafeInteger)) return;
+    if (pos < 0 || errors < 0 || keystrokes < 0) return;
+    if (pos > this.text.length || errors > keystrokes || keystrokes < pos) return;
+
+    const elapsed = this.now() - this.startedAt;
+    if (pos > (elapsed / 1000 + 1) * MAX_CPS + p.allowance) return; // demasiado rápido para ser humano
+    if (pos < p.pos || keystrokes < p.keystrokes) return; // el progreso no retrocede
+
+    const prevErrors = p.errors;
+    const prevPos = p.pos;
+    p.pos = pos;
+    p.errors = errors;
+    p.keystrokes = keystrokes;
+    const awarded = this.updateGold(p, prevErrors, prevPos);
+
+    if (pos === this.text.length) {
+      p.finishedMs = Math.max(1, elapsed);
+      if (this.settings.mode === 'race' && !this.timers.grace && this.finishedCount() === 1) {
+        this.timers.grace = setTimeout(() => this.finish(), RACE_GRACE_SECONDS * 1000);
+      }
+      this.emitState();
+      this.checkEnd();
+    } else {
+      if (awarded) this.emitState();
+      this.onEvent('progress', { id, pos, errors });
+    }
+  }
+
+  // ---------- poderes ----------
+  get powersActive() {
+    return this.settings.powersEnabled && this.settings.powers.length > 0;
+  }
+
+  // Una palabra dorada da un poder si se escribe entera sin fallos. Cada jugador las resuelve
+  // por su cuenta, y si ya guarda un poder, la palabra dorada no le da otro.
+  updateGold(p, prevErrors, prevPos) {
+    let awarded = false;
+    while (p.goldIdx < this.gold.length) {
+      const [start, end] = this.gold[p.goldIdx];
+      if (p.goldBase === null && p.pos >= start) p.goldBase = prevErrors;
+      if (p.pos < end) break;
+      const clean = p.errors === p.goldBase && start >= p.skipGoldBefore;
+      p.goldIdx += 1;
+      p.goldBase = null;
+      if (clean && !p.power) {
+        const pool = this.settings.powers;
+        p.power = pool[Math.floor(this.rng() * pool.length)];
+        awarded = true;
+      }
+    }
+    return awarded;
+  }
+
+  // Hechizos: el rival más cercano por delante; si vas primero, el más cercano por detrás.
+  pickTarget(p) {
+    const others = [...this.players.values()].filter((o) => o.id !== p.id && o.finishedMs === null);
+    if (others.length === 0) return null;
+    const ahead = others.filter((o) => o.pos >= p.pos).sort((a, b) => a.pos - b.pos);
+    if (ahead.length) return ahead[0];
+    return others.sort((a, b) => b.pos - a.pos)[0];
+  }
+
+  usePower(id) {
+    const p = this.players.get(id);
+    if (!p) throw new RoomError('NOT_IN_ROOM', 'No estás en esta sala.');
+    this.requirePhase('playing');
+    if (p.finishedMs !== null) throw new RoomError('BAD_PHASE', 'Ya terminaste.');
+    if (!p.power) throw new RoomError('NO_POWER', 'No tienes ningún poder todavía.');
+    const def = POWERS[p.power];
+    const event = {
+      by: p.id, byName: p.name, power: def.id, targetId: p.id, targetName: p.name,
+      blocked: false, durationMs: def.durationMs ?? 0, jumpChars: def.jumpChars ?? 0,
+    };
+
+    if (def.kind === 'hex') {
+      const target = this.pickTarget(p);
+      if (!target) throw new RoomError('NO_TARGET', 'No hay rivales a quienes lanzar el hechizo.');
+      event.targetId = target.id;
+      event.targetName = target.name;
+      event.blocked = target.shieldUntil > this.now();
+    } else if (def.id === 'shield') {
+      p.shieldUntil = this.now() + def.durationMs;
+    } else if (def.id === 'jump') {
+      p.allowance += def.jumpChars;
+      p.skipGoldBefore = p.pos + def.jumpChars; // las doradas que se salten no dan poder
+    }
+
+    p.power = null;
+    this.onEvent('power', event);
+    this.emitState();
+    return { power: def.id };
+  }
+
+  finishedCount() {
+    return [...this.players.values()].filter((p) => p.finishedMs !== null).length;
+  }
+
+  checkEnd() {
+    if (this.phase !== 'playing') return;
+    if ([...this.players.values()].every((p) => p.finishedMs !== null)) this.finish();
+  }
+
+  finish() {
+    if (this.phase !== 'playing') return;
+    this.clearTimers();
+    this.endedAt = this.now();
+    this.phase = 'results';
+    this.results = this.computeResults();
+    this.emitState();
+  }
+
+  computeResults() {
+    const { mode, duration } = this.settings;
+    const elapsed = this.endedAt - this.startedAt;
+    const rows = [...this.players.values()].map((p) => {
+      const finished = p.finishedMs !== null;
+      const timeMs = finished ? p.finishedMs : mode === 'time' ? duration * 1000 : elapsed;
+      return {
+        id: p.id,
+        name: p.name,
+        color: p.color,
+        pos: p.pos,
+        total: this.text.length,
+        wpm: wpm(p.pos, timeMs),
+        accuracy: accuracy(p.keystrokes, p.errors),
+        errors: p.errors,
+        finished,
+        timeMs,
+      };
+    });
+    const byRace = (a, b) =>
+      a.finished !== b.finished
+        ? a.finished ? -1 : 1
+        : a.finished
+          ? a.timeMs - b.timeMs
+          : b.pos - a.pos || b.accuracy - a.accuracy;
+    const byTime = (a, b) => b.pos - a.pos || b.accuracy - a.accuracy || a.timeMs - b.timeMs;
+    rows.sort(mode === 'race' ? byRace : byTime);
+    return rows.map((r, i) => ({ ...r, rank: i + 1 }));
+  }
+
+  backToLobby(id) {
+    if (!this.players.has(id)) throw new RoomError('NOT_IN_ROOM', 'No estás en esta sala.');
+    this.requirePhase('results');
+    this.phase = 'lobby';
+    this.text = null;
+    this.gold = [];
+    this.results = null;
+    this.startedAt = null;
+    this.endedAt = null;
+    this.resetPlayers();
+    this.emitState();
+  }
+
+  // ---------- utilidades ----------
+  resetPlayers() {
+    for (const p of this.players.values()) {
+      p.pos = 0;
+      p.errors = 0;
+      p.keystrokes = 0;
+      p.finishedMs = null;
+      Object.assign(p, freshPowerState());
+    }
+  }
+
+  requireHost(id) {
+    if (!this.players.has(id)) throw new RoomError('NOT_IN_ROOM', 'No estás en esta sala.');
+    if (id !== this.hostId) throw new RoomError('NOT_HOST', 'Solo el anfitrión puede hacer esto.');
+  }
+
+  requirePhase(phase) {
+    if (this.phase !== phase) throw new RoomError('BAD_PHASE', 'Acción no disponible ahora.');
+  }
+
+  clearTimers() {
+    for (const t of Object.values(this.timers)) clearTimeout(t);
+    this.timers = {};
+  }
+
+  dispose() {
+    this.clearTimers();
+  }
+
+  emitState() {
+    this.onEvent('state', this.toPublic());
+  }
+
+  toPublic() {
+    return {
+      code: this.code,
+      hostId: this.hostId,
+      phase: this.phase,
+      settings: { ...this.settings },
+      text: this.phase === 'lobby' ? null : this.text,
+      gold: this.phase === 'lobby' ? [] : this.gold,
+      players: [...this.players.values()].map((p) => ({
+        id: p.id,
+        name: p.name,
+        color: p.color,
+        pos: p.pos,
+        errors: p.errors,
+        finished: p.finishedMs !== null,
+        power: p.power,
+      })),
+      results: this.results,
+    };
+  }
+}
+
+const CODE_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ'; // sin I ni O para evitar confusiones
+
+export class RoomManager {
+  constructor({ onEvent = () => {}, now = Date.now, rng = Math.random } = {}) {
+    this.onEvent = onEvent;
+    this.now = now;
+    this.rng = rng;
+    this.rooms = new Map();
+    this.byPlayer = new Map();
+  }
+
+  generateCode() {
+    for (let attempt = 0; attempt < 1000; attempt += 1) {
+      let code = '';
+      for (let i = 0; i < 4; i += 1) code += CODE_LETTERS[Math.floor(this.rng() * CODE_LETTERS.length)];
+      if (!this.rooms.has(code)) return code;
+    }
+    throw new RoomError('NO_CODES', 'No hay códigos de sala disponibles.');
+  }
+
+  // `settings` son los últimos ajustes del anfitrión; si no son válidos, se usan los de por defecto.
+  create(id, name, settings) {
+    if (this.byPlayer.has(id)) throw new RoomError('ALREADY_IN_ROOM', 'Ya estás en una sala.');
+    sanitizeName(name);
+    const code = this.generateCode();
+    const room = new Room(code, {
+      now: this.now,
+      rng: this.rng,
+      onEvent: (type, payload) => this.onEvent(code, type, payload),
+    });
+    try {
+      if (settings) room.settings = mergeSettings(initialSettings(), settings);
+    } catch {
+      /* ajustes inválidos: se queda con los de por defecto */
+    }
+    this.rooms.set(code, room);
+    this.byPlayer.set(id, code);
+    room.addPlayer(id, name);
+    return room;
+  }
+
+  join(rawCode, id, name) {
+    const code = normalizeCode(rawCode);
+    const room = this.rooms.get(code);
+    if (!room) throw new RoomError('NOT_FOUND', 'Esa sala no existe.');
+    const current = this.byPlayer.get(id);
+    if (current && current !== code) throw new RoomError('ALREADY_IN_ROOM', 'Ya estás en otra sala.');
+    room.addPlayer(id, name);
+    this.byPlayer.set(id, code);
+    return room;
+  }
+
+  roomOf(id) {
+    const code = this.byPlayer.get(id);
+    return code ? this.rooms.get(code) ?? null : null;
+  }
+
+  requireRoom(id) {
+    const room = this.roomOf(id);
+    if (!room) throw new RoomError('NOT_IN_ROOM', 'No estás en ninguna sala.');
+    return room;
+  }
+
+  leave(id) {
+    const code = this.byPlayer.get(id);
+    if (!code) return null;
+    this.byPlayer.delete(id);
+    const room = this.rooms.get(code);
+    if (!room) return null;
+    if (room.removePlayer(id)) this.rooms.delete(code);
+    return code;
+  }
+
+  dispose() {
+    for (const room of this.rooms.values()) room.dispose();
+    this.rooms.clear();
+    this.byPlayer.clear();
+  }
+}

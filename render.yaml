@@ -1,0 +1,14 @@
+# Blueprint de Render: un único servicio web que sirve el cliente compilado y los sockets.
+services:
+  - type: web
+    name: typing-race
+    runtime: node
+    plan: free
+    # --include=dev: Vite y el plugin de React son devDependencies y hacen falta para compilar.
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: 24.24.0

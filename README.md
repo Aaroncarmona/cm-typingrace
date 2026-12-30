@@ -1,0 +1,81 @@
+# Typing Race
+
+Juego de mecanografía estilo Ratatype con práctica en solitario y salas online. Todos escriben el mismo texto y ven el cursor de los demás, con su nombre, dentro del texto.
+
+- **Modos:** Carrera (gana quien termina primero) y Tiempo (30, 60 o 120 s, gana quien escribe más).
+- **Textos:** español e inglés, en tres niveles (principiante, intermedio, avanzado). Cada texto dura unos 5 minutos a la velocidad típica del nivel (unos 650, 1000 y 1300 caracteres). Están en `shared/src/texts/`.
+- **Escritura:** los aciertos van en verde y un fallo se marca en rojo y no avanza. Con "Al equivocarte" eliges cómo corregir: borrar con retroceso (por defecto) o solo escribir la letra correcta. En una sala lo elige el anfitrión.
+- **Poderes (solo en salas):** estilo Guitar Hero. El servidor marca algunas frases del texto como **doradas**: 5 palabras seguidas, con 10 a 18 palabras de descanso entre una y otra, iguales para todos. Quien escribe una frase dorada completa y sin ningún fallo gana un poder al azar entre los permitidos. Cada jugador resuelve las suyas por separado. Guardas un poder a la vez, y si ya tienes uno, la frase dorada no te da otro. Lo activas con **Enter** o con un clic en el aviso. Si fallas dentro de una frase dorada, se apaga para ti. El anfitrión puede desactivar los poderes o elegir cuáles entran. Los hechizos van contra el rival más cercano por delante de ti, o por detrás si vas primero.
+  - Ventajas: ⏩ Salto (avanzas 12 caracteres), 🛡️ Escudo (15 s inmune a hechizos), ✨ Perdón (10 s en que los fallos se ignoran), 🔡 Modo fácil (10 s escribiendo en minúsculas y sin tildes; los signos como `. , ;` se saltan solos).
+  - Hechizos: 🌫️ Niebla (al rival se le borra el texto que viene, 5 s), 🔀 Revoltijo (se mezclan las letras de sus próximas palabras, 7 s), 🧊 Congelar (no puede escribir 2,5 s), 🔴 Punto final (10 s en que debe teclear un `.` al terminar cada palabra, antes del espacio).
+  - Para añadir uno nuevo, edita `shared/src/powers.js` y aplica su efecto en `client/src/pages/Room.jsx`.
+- **Salas:** código de 4 letras o enlace `/sala/ABCD`, hasta 8 jugadores. El anfitrión elige los ajustes y la cuenta regresiva dura 3 s. Al terminar, todos vuelven al lobby para la revancha.
+
+## Requisitos: Node con mise
+
+Este proyecto fija Node en `mise.toml` (Node LTS).
+
+```sh
+mise install            # instala Node según mise.toml
+mise exec -- npm install
+```
+
+Si activaste mise en tu shell (`eval "$(mise activate zsh)"`), puedes omitir `mise exec --` en los comandos.
+
+- **Sonido:** botón 🔊 en la cabecera (inicio, práctica y sala) con tres ajustes personales: música, efectos y volumen. Se guardan en tu navegador y no dependen de la sala. Todo se sintetiza con Web Audio, sin archivos de audio.
+  - La melodía va a su ritmo normal si escribes en tu promedio y se acelera hasta un 30 % si lo superas. Tu promedio es una media móvil de tus partidas (35 PPM mientras no haya historial).
+  - Con una ventaja activa suena más dulce (más aguda, con eco y destellos). Bajo un hechizo suena más oscura (grave, áspera y en escala frigia).
+  - Dentro de una frase dorada la música se ilumina muy levemente (el timbre se abre y aparece un destello suave); si fallas en ella, vuelve a lo normal.
+  - Los cambios son graduales: el ambiente, el ritmo y el volumen se mezclan poco a poco, y la música entra y sale con fundidos.
+  - Cada acierto da un tic suave, un fallo suena como un tipeo malo, y hay avisos al ganar, usar o recibir un poder y al terminar.
+
+**Se recuerdan tu nombre y tu última configuración.** La práctica en solitario guarda sus ajustes y las salas guardan los que usaste como anfitrión. Al crear una sala nueva, empieza con esos ajustes. Todo queda en `localStorage` del navegador.
+
+## Desarrollo
+
+```sh
+mise exec -- npm run dev
+```
+
+- Cliente (Vite): http://localhost:5173
+- Servidor (Express y Socket.IO): http://localhost:3001
+
+Vite escucha en toda la red, así que otro dispositivo de tu wifi puede entrar con `http://<tu-ip>:5173`.
+
+## Pruebas
+
+```sh
+mise exec -- npm test
+```
+
+## Producción y despliegue
+
+```sh
+mise exec -- npm run build
+PORT=3000 mise exec -- npm start
+```
+
+Express sirve el cliente compilado y el servidor de sockets desde un único puerto (`PORT`, por defecto 3001). Para jugar en la red local, abre `http://<tu-ip>:3000` desde otro dispositivo.
+
+### Render
+
+El repositorio incluye `render.yaml` (Blueprint). En Render: **New → Blueprint**, elige el repositorio y confirma. Render usa:
+
+- Build: `npm ci --include=dev && npm run build`
+- Start: `npm start` (el servidor lee `PORT`, que Render define solo)
+- Health check: `/health`
+- Node: 24.24.0 (variable `NODE_VERSION`)
+
+Las salas viven en memoria, así que debe haber una sola instancia. En el plan gratuito, Render duerme el servicio tras unos 15 minutos sin visitas: la primera visita tarda cerca de un minuto en despertarlo y se pierden las salas abiertas. Para otras plataformas (Railway, Fly.io), usa los mismos comandos de build y arranque.
+
+## Estructura
+
+| Carpeta   | Contenido |
+|-----------|-----------|
+| `shared/` | Motor de escritura (reglas, PPM, precisión), banco de textos y constantes. Lo usan cliente y servidor. |
+| `server/` | Salas, reglas de partida, validación y sockets. El servidor decide el texto, la cuenta regresiva, el reloj y el ranking. |
+| `client/` | Interfaz React: inicio, práctica en solitario, sala y tarjeta de escritura. |
+
+## Ideas futuras
+
+Modo Precisión, Muerte súbita, reconexión a una sala, estadísticas e historial.

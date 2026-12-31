@@ -4,7 +4,7 @@ import { MAX_PLAYERS, COUNTDOWN_SECONDS, POWERS, cursorOf } from '@typing/shared
 import TypingBoard from '../components/TypingBoard.jsx';
 import { PowerSettings, SettingsFields } from '../components/SettingsPill.jsx';
 import { initials } from '../initials.js';
-import { Ranking } from '../components/Results.jsx';
+import { ResultsScreen } from '../components/Results.jsx';
 import PowerHud from '../components/PowerHud.jsx';
 import SoundControl from '../components/SoundControl.jsx';
 import { setChatOpen } from '../chat/store.js';
@@ -101,6 +101,23 @@ export function Lobby({ room, me, isHost }) {
           <SettingsFields settings={room.settings} disabled={!isHost} onChange={changeSettings} />
         </section>
       </div>
+
+      {room.round > 0 && (
+        <section className="card section">
+          <h3>Marcador de la sala <span className="count">Partida {room.round}</span></h3>
+          <ol className="scoreboard">
+            {room.standings.map((s, i) => (
+              <li key={s.id}>
+                <span className="pos">{i + 1}</span>
+                <span className="avatar small" style={{ background: s.color }}>{initials(s.name)}</span>
+                <span className="player-name">{s.name}{s.id === me ? ' (tú)' : ''}</span>
+                <span className="wins">{s.wins} {s.wins === 1 ? 'victoria' : 'victorias'}</span>
+                <strong>{s.score} pts</strong>
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
 
       <section className="card section">
         <h3>Poderes</h3>
@@ -484,16 +501,7 @@ export default function Room() {
       )}
 
       {room.phase === 'results' && (
-        <div className="card panel">
-          <h2>Resultados</h2>
-          <Ranking results={room.results ?? []} meId={me} />
-          <button
-            className="btn primary wide"
-            onClick={() => request('room:lobby').catch((e) => setError(e.message))}
-          >
-            Volver a la sala (revancha)
-          </button>
-        </div>
+        <ResultsScreen room={room} me={me} onBack={() => request('room:lobby').catch((e) => setError(e.message))} />
       )}
 
     </main>

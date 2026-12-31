@@ -7,6 +7,8 @@ export const MODES = ['race', 'time'];
 // 'retype' es el modo Ratatype (el valor por defecto): se conserva el id para no romper ajustes guardados.
 export const ERROR_MODES = ['retype', 'backspace', 'edclub'];
 export const DURATIONS = [30, 60, 120];
+// Puntos por puesto en cada partida de una sala (el 7.º en adelante suma 1).
+export const POINTS_BY_RANK = [10, 7, 5, 4, 3, 2, 1];
 export const MAX_PLAYERS = 8;
 export const NAME_MAX = 16;
 export const COUNTDOWN_SECONDS = 3;

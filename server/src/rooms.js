@@ -3,6 +3,7 @@ import {
   COUNTDOWN_SECONDS,
   MAX_PLAYERS,
   PLAYER_COLORS,
+  POINTS_BY_RANK,
   POWERS,
   RACE_GRACE_SECONDS,
   TIME_MODE_CPS,
@@ -40,6 +41,8 @@ export class Room {
     this.endedAt = null;
     this.results = null;
     this.timers = {};
+    this.scores = new Map(); // marcador acumulado de la sala: id -> { score, wins, rounds }
+    this.round = 0; // partidas terminadas en esta sala
     this.public = false; // sala pública (online): se rellena con el emparejamiento rápido
     this.autoStartAt = null;
   }
@@ -71,6 +74,7 @@ export class Room {
 
   removePlayer(id) {
     if (!this.players.delete(id)) return this.players.size === 0;
+    this.scores.delete(id); // quien se va se lleva su marcador
     if (this.players.size === 0) {
       this.dispose();
       return true;
@@ -282,7 +286,33 @@ export class Room {
     this.endedAt = this.now();
     this.phase = 'results';
     this.results = this.computeResults();
+    this.applyScores(this.results);
     this.emitState();
+  }
+
+  // Reparte los puntos de la partida según el puesto y los suma al marcador de la sala.
+  applyScores(rows) {
+    this.round += 1;
+    for (const row of rows) {
+      const points = POINTS_BY_RANK[Math.min(row.rank, POINTS_BY_RANK.length) - 1];
+      const entry = this.scores.get(row.id) ?? { score: 0, wins: 0, rounds: 0 };
+      entry.score += points;
+      entry.rounds += 1;
+      if (row.rank === 1) entry.wins += 1;
+      this.scores.set(row.id, entry);
+      row.points = points;
+      row.score = entry.score;
+    }
+  }
+
+  // Marcador de quienes están ahora en la sala: más puntos primero; empata por victorias y nombre.
+  standings() {
+    return [...this.players.values()]
+      .map((p) => {
+        const s = this.scores.get(p.id) ?? { score: 0, wins: 0, rounds: 0 };
+        return { id: p.id, name: p.name, color: p.color, score: s.score, wins: s.wins, rounds: s.rounds };
+      })
+      .sort((a, b) => b.score - a.score || b.wins - a.wins || a.name.localeCompare(b.name));
   }
 
   computeResults() {
@@ -384,6 +414,8 @@ export class Room {
         power: p.power,
       })),
       results: this.results,
+      round: this.round,
+      standings: this.standings(),
     };
   }
 }

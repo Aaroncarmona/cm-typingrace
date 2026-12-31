@@ -662,3 +662,118 @@ describe('Online: salas públicas', () => {
     expect(room.toPublic().public).toBe(true);
   });
 });
+
+describe('Marcador de la sala', () => {
+  let room, clock;
+  const typeAll = (id) => room.progress(id, { pos: room.text.length, errors: 0, keystrokes: room.text.length });
+  const playRound = (finishOrder) => {
+    room.start('a');
+    vi.advanceTimersByTime(3000);
+    clock += 60_000;
+    vi.advanceTimersByTime(60_000);
+    finishOrder.forEach((id, i) => {
+      clock += 2000 * (i + 1);
+      typeAll(id);
+    });
+    if (room.phase === 'playing') room.finish();
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    clock = 0;
+    room = new Room('SCOR', { now: () => clock });
+    ['a', 'b', 'c', 'd'].forEach((id, i) => room.addPlayer(id, ['Ana', 'Beto', 'Carla', 'Dani'][i]));
+  });
+  afterEach(() => {
+    room.dispose();
+    vi.useRealTimers();
+  });
+
+  it('reparte puntos por puesto: 10, 7, 5, 4', () => {
+    playRound(['c', 'a', 'd', 'b']);
+    expect(room.results.map((r) => [r.name, r.rank, r.points, r.score])).toEqual([
+      ['Carla', 1, 10, 10],
+      ['Ana', 2, 7, 7],
+      ['Dani', 3, 5, 5],
+      ['Beto', 4, 4, 4],
+    ]);
+  });
+
+  it('los puntos se acumulan partida tras partida', () => {
+    playRound(['c', 'a', 'd', 'b']);
+    room.backToLobby('a');
+    playRound(['a', 'c', 'b', 'd']);
+    const byName = Object.fromEntries(room.results.map((r) => [r.name, r]));
+    expect(byName.Ana).toMatchObject({ rank: 1, points: 10, score: 17 }); // 7 + 10
+    expect(byName.Carla).toMatchObject({ rank: 2, points: 7, score: 17 }); // 10 + 7
+    expect(byName.Beto).toMatchObject({ rank: 3, points: 5, score: 9 }); // 4 + 5
+    expect(room.round).toBe(2);
+  });
+
+  it('el marcador ordena por puntos, luego por victorias y luego por nombre', () => {
+    playRound(['c', 'a', 'd', 'b']);
+    room.backToLobby('a');
+    playRound(['a', 'c', 'b', 'd']);
+    const st = room.toPublic().standings;
+    expect(st.map((s) => [s.name, s.score, s.wins, s.rounds])).toEqual([
+      ['Ana', 17, 1, 2], // empatada con Carla: gana por orden de nombre (ambas con 1 victoria)
+      ['Carla', 17, 1, 2],
+      ['Beto', 9, 0, 2], // empatado con Dani (9) y sin victorias: gana por orden de nombre
+      ['Dani', 9, 0, 2],
+    ]);
+  });
+
+  it('puntos a quien no terminó en modo Tiempo, según su puesto', () => {
+    room.setSettings('a', { mode: 'time', duration: 30 });
+    room.start('a');
+    vi.advanceTimersByTime(3000);
+    clock += 10_000;
+    room.progress('a', { pos: 100, errors: 0, keystrokes: 100 });
+    room.progress('b', { pos: 150, errors: 0, keystrokes: 150 });
+    clock += 20_000;
+    vi.advanceTimersByTime(30_000); // se agota el reloj de 30 s
+    expect(room.phase).toBe('results');
+    expect(room.results.map((r) => [r.name, r.points])).toEqual([['Beto', 10], ['Ana', 7], ['Carla', 5], ['Dani', 4]]);
+  });
+
+  it('del 7.º puesto en adelante se suma 1', () => {
+    ['e', 'f', 'g', 'h'].forEach((id, i) => room.addPlayer(id, ['Eva', 'Fer', 'Gus', 'Hugo'][i]));
+    playRound(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']);
+    expect(room.results.map((r) => r.points)).toEqual([10, 7, 5, 4, 3, 2, 1, 1]);
+  });
+
+  it('quien se va se lleva su marcador; quien entra después empieza en 0', () => {
+    playRound(['a', 'b', 'c', 'd']);
+    room.removePlayer('a');
+    expect(room.toPublic().standings.map((s) => s.name)).toEqual(['Beto', 'Carla', 'Dani']);
+    room.backToLobby('b');
+    room.addPlayer('z', 'Zoe');
+    const zoe = room.toPublic().standings.find((s) => s.name === 'Zoe');
+    expect(zoe).toMatchObject({ score: 0, wins: 0, rounds: 0 });
+  });
+
+  it('el estado público trae la ronda, el marcador y los puntos de cada fila', () => {
+    expect(room.toPublic()).toMatchObject({ round: 0 });
+    expect(room.toPublic().standings.every((s) => s.score === 0)).toBe(true);
+    playRound(['a', 'b', 'c', 'd']);
+    const pub = room.toPublic();
+    expect(pub.round).toBe(1);
+    expect(pub.results[0]).toMatchObject({ name: 'Ana', points: 10, score: 10 });
+    expect(pub.standings[0]).toMatchObject({ name: 'Ana', score: 10, wins: 1, rounds: 1 });
+  });
+
+  it('el marcador sobrevive al volver al lobby y a las revanchas', () => {
+    playRound(['a', 'b', 'c', 'd']);
+    room.backToLobby('a');
+    expect(room.toPublic().standings[0]).toMatchObject({ name: 'Ana', score: 10 });
+    expect(room.round).toBe(1);
+  });
+
+  it('una sala nueva empieza sin puntos', () => {
+    const other = new Room('NEW1', { now: () => clock });
+    other.addPlayer('x', 'Xavi');
+    expect(other.toPublic()).toMatchObject({ round: 0 });
+    expect(other.toPublic().standings[0].score).toBe(0);
+    other.dispose();
+  });
+});

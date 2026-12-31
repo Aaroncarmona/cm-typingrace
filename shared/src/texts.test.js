@@ -65,7 +65,7 @@ describe('pickText', () => {
   });
 
   it('todo el banco se puede teclear: sin rayas, comillas curvas ni símbolos raros', () => {
-    const allowed = /^[A-Za-z0-9 .,;:!?'"()%$&*+=/\\<>@#_\[\]{}|~^`-áéíóúüñÁÉÍÓÚÜÑ¿¡]+$/;
+    const allowed = /^[-A-Za-z0-9 .,;:!?'"()%$&*+=/\\<>@#_\[\]{}|~^`áéíóúüñÁÉÍÓÚÜÑ¿¡]+$/;
     for (const lang of LANGS) for (const level of LEVELS) for (const t of TEXTS[lang][level]) {
       const bad = [...t].filter((c) => !allowed.test(c));
       expect(bad, `${lang}/${level}: ${t.slice(0, 30)}`).toEqual([]);

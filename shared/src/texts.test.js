@@ -194,7 +194,7 @@ describe('pickText', () => {
 
     it('hay al menos 5 textos de cada tema nuevo en español', () => {
       const count = (theme) => allEntries('es').filter((e) => e.meta.theme === theme).length;
-      for (const theme of ['drift', 'terror', 'guinness', 'noticias', 'dbz', 'trabalenguas', 'dificil']) {
+      for (const theme of ['drift', 'terror', 'guinness', 'noticias', 'dbz', 'trabalenguas', 'anuncios', 'memes', 'dificil']) {
         expect(count(theme), theme).toBeGreaterThanOrEqual(5);
       }
     });

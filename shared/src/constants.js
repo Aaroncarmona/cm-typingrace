@@ -21,7 +21,7 @@ export const RACE_GRACE_SECONDS = 30;
 export const TIME_MODE_CPS = 12;
 
 // Categorías de texto, en el orden en que se muestran en los ajustes.
-export const THEME_IDS = ['terror', 'drift', 'guinness', 'noticias', 'dbz', 'trabalenguas', 'dificil', 'literatura', 'original'];
+export const THEME_IDS = ['terror', 'drift', 'guinness', 'noticias', 'dbz', 'trabalenguas', 'anuncios', 'memes', 'dificil', 'literatura', 'original'];
 
 export const DEFAULT_SETTINGS = {
   mode: 'race',
@@ -67,6 +67,8 @@ export const THEME_LABELS = {
   noticias: 'Noticias que marcaron época',
   dbz: 'Dragon Ball Z',
   trabalenguas: 'Trabalenguas',
+  anuncios: 'Anuncios y TV de antes',
+  memes: 'Memes de siempre',
   dificil: 'Puntuación difícil',
 };
 export const THEME_ICONS = {
@@ -78,6 +80,8 @@ export const THEME_ICONS = {
   noticias: '📰',
   dbz: '🐉',
   trabalenguas: '👅',
+  anuncios: '📺',
+  memes: '😂',
   dificil: '✒️',
 };
 export const THEME_TIPS = {
@@ -89,5 +93,7 @@ export const THEME_TIPS = {
   noticias: 'Un hecho histórico, con fechas y nombres propios.',
   dbz: 'Nombres raros y mayúsculas: atento a Saiyajin, Kamehameha y compañía.',
   trabalenguas: 'Los sonidos se repiten: no te aceleres.',
+  anuncios: 'Comerciales y sketches de la tele: ritmo rápido y signos de admiración.',
+  memes: 'Historias de internet: ríete, pero sin soltar el teclado.',
   dificil: 'Muchas comas, puntos y paréntesis: ve con calma.',
 };

@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS, DURATIONS, ERROR_MODES, LANGS, LEVELS, MODES, NAME_MAX, POWER_IDS } from '@typing/shared';
+import { DEFAULT_SETTINGS, DURATIONS, ERROR_MODES, LANGS, LEVELS, MODES, NAME_MAX, POWER_IDS, THEME_IDS } from '@typing/shared';
 
 export class RoomError extends Error {
   constructor(code, message) {
@@ -59,6 +59,13 @@ export function mergeSettings(current, patch) {
     if (!LEVELS.includes(patch.level)) throw new RoomError('BAD_INPUT', 'Nivel no válido.');
     next.level = patch.level;
   }
+  if ('themes' in patch) {
+    const list = patch.themes;
+    if (!Array.isArray(list) || list.length > THEME_IDS.length || !list.every((t) => THEME_IDS.includes(t))) {
+      throw new RoomError('BAD_INPUT', 'Lista de categorías no válida.');
+    }
+    next.themes = THEME_IDS.filter((id) => list.includes(id)); // sin duplicados y en orden estable
+  }
   if ('duration' in patch) {
     if (!DURATIONS.includes(patch.duration)) throw new RoomError('BAD_INPUT', 'Duración no válida.');
     next.duration = patch.duration;
@@ -81,7 +88,7 @@ export function mergeSettings(current, patch) {
   return next;
 }
 
-export const initialSettings = () => ({ ...DEFAULT_SETTINGS, powers: [...DEFAULT_SETTINGS.powers] });
+export const initialSettings = () => ({ ...DEFAULT_SETTINGS, powers: [...DEFAULT_SETTINGS.powers], themes: [...DEFAULT_SETTINGS.themes] });
 
 // Limitador simple por ventana fija: permite `limit` llamadas por `windowMs` y clave.
 export function createRateLimiter({ limit, windowMs, now = Date.now }) {

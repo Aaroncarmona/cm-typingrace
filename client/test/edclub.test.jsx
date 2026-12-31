@@ -4,7 +4,7 @@ import { render, screen, renderHook, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import TypingBoard from '../src/components/TypingBoard.jsx';
 import { MultiGame } from '../src/pages/Room.jsx';
-import { SettingsFields } from '../src/components/SettingsPill.jsx';
+import { SettingsFields } from '../src/components/SettingsBlocks.jsx';
 import { useTypingGame } from '../src/hooks/useTypingGame.js';
 import { cleanSettings } from '../src/storage.js';
 import { DEFAULT_SETTINGS, ERROR_MODE_LABELS } from '@typing/shared';

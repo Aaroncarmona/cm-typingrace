@@ -12,16 +12,22 @@ export const POINTS_BY_RANK = [10, 7, 5, 4, 3, 2, 1];
 export const MAX_PLAYERS = 8;
 export const NAME_MAX = 16;
 export const COUNTDOWN_SECONDS = 3;
+// En las salas, antes de la cuenta regresiva se muestra la ficha del texto durante unos segundos.
+export const INTRO_SECONDS = 5;
 // Salas públicas (online): si hay 2 o más jugadores y alguien no confirma, la partida arranca sola.
 export const AUTO_START_SECONDS = 30;
 export const RACE_GRACE_SECONDS = 30;
 // Caracteres por segundo por texto de modo Tiempo (~ 144 PPM), con margen.
 export const TIME_MODE_CPS = 12;
 
+// Categorías de texto, en el orden en que se muestran en los ajustes.
+export const THEME_IDS = ['terror', 'drift', 'guinness', 'noticias', 'dbz', 'trabalenguas', 'dificil', 'literatura', 'original'];
+
 export const DEFAULT_SETTINGS = {
   mode: 'race',
   lang: 'es',
   level: 'principiante',
+  themes: [], // categorías elegidas; vacío = todas, al azar
   duration: 60,
   errorMode: 'retype',
   powersEnabled: true,
@@ -45,4 +51,43 @@ export const LEVEL_LABELS = {
   principiante: 'Principiante',
   intermedio: 'Intermedio',
   avanzado: 'Avanzado',
+};
+
+// ---- Fichas de los textos ----
+// Velocidad típica (PPM) y dificultad de cada nivel, para estimar cuánto dura un texto.
+export const LEVEL_WPM = { principiante: 25, intermedio: 40, avanzado: 55 };
+export const LEVEL_STARS = { principiante: 1, intermedio: 2, avanzado: 3 };
+
+export const THEME_LABELS = {
+  original: 'Texto original',
+  literatura: 'Literatura',
+  drift: 'Historias de drift',
+  terror: 'Historias de terror',
+  guinness: 'Récords Guinness',
+  noticias: 'Noticias que marcaron época',
+  dbz: 'Dragon Ball Z',
+  trabalenguas: 'Trabalenguas',
+  dificil: 'Puntuación difícil',
+};
+export const THEME_ICONS = {
+  original: '📝',
+  literatura: '📖',
+  drift: '🏎️',
+  terror: '👻',
+  guinness: '🏆',
+  noticias: '📰',
+  dbz: '🐉',
+  trabalenguas: '👅',
+  dificil: '✒️',
+};
+export const THEME_TIPS = {
+  original: 'Un texto para entrar en calor.',
+  literatura: 'Literatura de dominio público: fíjate en el ritmo de las frases.',
+  drift: 'Autos y derrapes: ¡mantén el control!',
+  terror: 'Un relato de terror: no te distraigas con el miedo.',
+  guinness: 'Muchos números y datos: cuida las cifras.',
+  noticias: 'Un hecho histórico, con fechas y nombres propios.',
+  dbz: 'Nombres raros y mayúsculas: atento a Saiyajin, Kamehameha y compañía.',
+  trabalenguas: 'Los sonidos se repiten: no te aceleres.',
+  dificil: 'Muchas comas, puntos y paréntesis: ve con calma.',
 };

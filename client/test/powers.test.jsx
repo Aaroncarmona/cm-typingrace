@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import TypingBoard from '../src/components/TypingBoard.jsx';
 import PowerHud from '../src/components/PowerHud.jsx';
-import { PowerSettings, SettingsFields } from '../src/components/SettingsPill.jsx';
+import { PowerSettings, SettingsFields } from '../src/components/SettingsBlocks.jsx';
 import { useTypingGame } from '../src/hooks/useTypingGame.js';
 import { DEFAULT_SETTINGS } from '@typing/shared';
 

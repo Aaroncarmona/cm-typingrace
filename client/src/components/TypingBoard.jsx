@@ -17,7 +17,6 @@ export default function TypingBoard({
   onRestart,
   disabled = false,
   overlay = null,
-  footerExtra = null,
   fog = false,
   scramble = false,
   frozen = false,
@@ -141,8 +140,8 @@ export default function TypingBoard({
     <div
       className={`card${frozen ? ' frozen' : ''}`}
       onClick={(e) => {
-        // Los controles de ajustes necesitan conservar su propio foco (si no, el desplegable se cierra).
-        if (e.target.closest('select, option, .pill-wrap')) return;
+        // Los controles necesitan conservar su propio foco (si no, un desplegable se cierra).
+        if (e.target.closest('select, option')) return;
         inputRef.current?.focus();
       }}
     >
@@ -179,7 +178,6 @@ export default function TypingBoard({
           </button>
         )}
         {!onRestart && <span className="timer static" data-testid="timer">{timerLabel}</span>}
-        {footerExtra}
       </div>
 
       {frozen && <div className="frozen-badge">🧊 ¡Congelado!</div>}

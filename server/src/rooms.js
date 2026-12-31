@@ -1,6 +1,7 @@
 import {
   AUTO_START_SECONDS,
   COUNTDOWN_SECONDS,
+  INTRO_SECONDS,
   MAX_PLAYERS,
   PLAYER_COLORS,
   POINTS_BY_RANK,
@@ -8,8 +9,9 @@ import {
   RACE_GRACE_SECONDS,
   TIME_MODE_CPS,
   accuracy,
+  describeText,
   makeGoldWords,
-  pickText,
+  pickTextDetailed,
   wpm,
 } from '@typing/shared';
 import { RoomError, initialSettings, mergeSettings, sanitizeName, normalizeCode } from './validation.js';
@@ -26,14 +28,19 @@ const freshPowerState = () => ({
 });
 
 export class Room {
-  constructor(code, { onEvent = () => {}, now = Date.now, rng = Math.random } = {}) {
+  // timing.introMs: cuánto dura la ficha del texto antes de la cuenta regresiva. Por omisión no hay ficha
+  // (0); el servidor real la activa en createGameServer. timing.countdownMs: duración de la cuenta.
+  constructor(code, { onEvent = () => {}, now = Date.now, rng = Math.random, timing = {} } = {}) {
     this.code = code;
     this.onEvent = onEvent;
     this.now = now;
     this.rng = rng;
     this.players = new Map();
     this.hostId = null;
-    this.phase = 'lobby'; // lobby | countdown | playing | results
+    this.introMs = timing.introMs ?? 0;
+    this.countdownMs = timing.countdownMs ?? COUNTDOWN_SECONDS * 1000;
+    this.info = null; // ficha del texto de la partida (autor, nivel, etc.)
+    this.phase = 'lobby'; // lobby | intro | countdown | playing | results
     this.settings = initialSettings();
     this.text = null;
     this.gold = [];
@@ -41,6 +48,7 @@ export class Room {
     this.endedAt = null;
     this.results = null;
     this.timers = {};
+    this.lastBase = null; // texto original de la última partida
     this.scores = new Map(); // marcador acumulado de la sala: id -> { score, wins, rounds }
     this.round = 0; // partidas terminadas en esta sala
     this.public = false; // sala pública (online): se rellena con el emparejamiento rápido
@@ -51,7 +59,7 @@ export class Room {
   addPlayer(id, rawName) {
     const existing = this.players.get(id);
     if (existing) return existing;
-    if (this.phase === 'countdown' || this.phase === 'playing') {
+    if (this.phase === 'intro' || this.phase === 'countdown' || this.phase === 'playing') {
       throw new RoomError('IN_PROGRESS', 'La partida ya está en curso. Inténtalo cuando termine.');
     }
     if (this.players.size >= MAX_PLAYERS) {
@@ -146,20 +154,47 @@ export class Room {
   }
 
   begin() {
-    const { mode, lang, level, duration } = this.settings;
-    this.text = pickText({
+    const { mode, lang, level, duration, themes } = this.settings;
+    const picked = pickTextDetailed({
       lang,
       level,
+      themes,
       minLength: mode === 'time' ? duration * TIME_MODE_CPS : 0,
       rng: this.rng,
+      exclude: this.lastBase, // no repetir el texto de la partida anterior
     });
+    this.text = picked.text;
+    this.lastBase = picked.base;
     this.gold = this.powersActive ? makeGoldWords(this.text, this.rng) : [];
+    this.info = describeText({
+      text: this.text,
+      base: picked.base,
+      lang,
+      level,
+      rotated: picked.rotated,
+      parts: picked.parts,
+      mode,
+      duration,
+      goldCount: this.gold.length,
+      themeFallback: picked.themeFallback,
+    });
     this.resetPlayers();
     this.results = null;
     this.clearAutoStart();
+    if (this.introMs > 0) {
+      // Primero la ficha del texto (autor, nivel...), luego la cuenta regresiva.
+      this.phase = 'intro';
+      this.emitState();
+      this.timers.intro = setTimeout(() => this.beginCountdown(), this.introMs);
+    } else {
+      this.beginCountdown();
+    }
+  }
+
+  beginCountdown() {
     this.phase = 'countdown';
     this.emitState();
-    this.timers.countdown = setTimeout(() => this.beginPlaying(), COUNTDOWN_SECONDS * 1000);
+    this.timers.countdown = setTimeout(() => this.beginPlaying(), this.countdownMs);
   }
 
   beginPlaying() {
@@ -393,6 +428,11 @@ export class Room {
     this.onEvent('state', this.toPublic());
   }
 
+  // El texto se envía cuando empieza la cuenta regresiva, no durante la ficha.
+  get revealsText() {
+    return this.phase === 'countdown' || this.phase === 'playing' || this.phase === 'results';
+  }
+
   toPublic() {
     return {
       code: this.code,
@@ -401,8 +441,10 @@ export class Room {
       autoStartInMs: this.autoStartAt === null ? null : Math.max(0, this.autoStartAt - this.now()),
       phase: this.phase,
       settings: { ...this.settings },
-      text: this.phase === 'lobby' ? null : this.text,
-      gold: this.phase === 'lobby' ? [] : this.gold,
+      introMs: this.introMs,
+      info: this.phase === 'lobby' ? null : this.info,
+      text: this.revealsText ? this.text : null,
+      gold: this.revealsText ? this.gold : [],
       players: [...this.players.values()].map((p) => ({
         id: p.id,
         name: p.name,
@@ -423,7 +465,8 @@ export class Room {
 const CODE_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ'; // sin I ni O para evitar confusiones
 
 export class RoomManager {
-  constructor({ onEvent = () => {}, now = Date.now, rng = Math.random } = {}) {
+  constructor({ onEvent = () => {}, now = Date.now, rng = Math.random, timing = {} } = {}) {
+    this.timing = timing;
     this.onEvent = onEvent;
     this.now = now;
     this.rng = rng;
@@ -448,6 +491,7 @@ export class RoomManager {
     const room = new Room(code, {
       now: this.now,
       rng: this.rng,
+      timing: this.timing,
       onEvent: (type, payload) => this.onEvent(code, type, payload),
     });
     try {

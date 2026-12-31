@@ -98,27 +98,6 @@ describe('TypingBoard', () => {
     expect(screen.queryByText('Haz clic aquí para continuar')).not.toBeInTheDocument();
   });
 
-  it('hacer clic en los ajustes no le quita el foco al selector', async () => {
-    const user = userEvent.setup();
-    render(
-      <TypingBoard
-        text="hola"
-        state={{ pos: 0, error: false }}
-        timerLabel="0"
-        onKey={() => {}}
-        onBackspace={() => {}}
-        footerExtra={
-          <div className="pill-wrap">
-            <select aria-label="Modo"><option>Carrera</option></select>
-          </div>
-        }
-      />,
-    );
-    const select = screen.getByLabelText('Modo');
-    await user.click(select);
-    expect(select).toHaveFocus();
-  });
-
   it('muestra el temporizador', () => {
     render(<Harness text="hola" mode="time" />);
     expect(screen.getByTestId('timer')).toHaveTextContent('00:30');

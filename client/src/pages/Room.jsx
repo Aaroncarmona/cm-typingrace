@@ -2,10 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { MAX_PLAYERS, COUNTDOWN_SECONDS, POWERS, cursorOf } from '@typing/shared';
 import TypingBoard from '../components/TypingBoard.jsx';
-import { PowerSettings, SettingsFields } from '../components/SettingsPill.jsx';
+import { PowerSettings, SettingsFields, ThemeSettings } from '../components/SettingsBlocks.jsx';
 import { initials } from '../initials.js';
 import { ResultsScreen } from '../components/Results.jsx';
 import PowerHud from '../components/PowerHud.jsx';
+import IntroScreen from '../components/IntroScreen.jsx';
 import PowerBurst, { burstFor } from '../components/PowerBurst.jsx';
 import SoundControl from '../components/SoundControl.jsx';
 import { setChatOpen } from '../chat/store.js';
@@ -119,6 +120,11 @@ export function Lobby({ room, me, isHost }) {
           </ol>
         </section>
       )}
+
+      <section className="card section">
+        <h3>Categorías</h3>
+        <ThemeSettings settings={room.settings} disabled={!isHost} onChange={changeSettings} />
+      </section>
 
       <section className="card section">
         <h3>Poderes</h3>
@@ -457,7 +463,12 @@ export default function Room() {
   // El chat general se cierra al empezar la partida para no estorbar; sigue disponible desde el botón.
   const phase = room?.phase;
   useEffect(() => {
-    if (phase === 'countdown') setChatOpen(false);
+    if (phase === 'intro' || phase === 'countdown') setChatOpen(false);
+  }, [phase]);
+
+  // Un sonido propio avisa que la ficha está en pantalla y que enseguida empieza la cuenta regresiva.
+  useEffect(() => {
+    if (phase === 'intro') audio.play('intro');
   }, [phase]);
 
   const roundKey = useMemo(() => (room ? `${room.code}:${room.text ?? ''}` : ''), [room?.code, room?.text]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -513,6 +524,8 @@ export default function Room() {
       </header>
 
       {room.phase === 'lobby' && <Lobby room={room} me={me} isHost={isHost} />}
+
+      {room.phase === 'intro' && <IntroScreen room={room} />}
 
       {(room.phase === 'countdown' || room.phase === 'playing') && room.text && (
         <MultiGame

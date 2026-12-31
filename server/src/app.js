@@ -3,11 +3,14 @@ import path from 'node:path';
 import { createServer } from 'node:http';
 import express from 'express';
 import { Server } from 'socket.io';
+import { COUNTDOWN_SECONDS, INTRO_SECONDS } from '@typing/shared';
 import { GlobalChat } from './chat.js';
 import { RoomManager } from './rooms.js';
 import { registerSockets } from './sockets.js';
 
-export function createGameServer({ clientDist, now, rng } = {}) {
+export function createGameServer({ clientDist, now, rng, timing = {} } = {}) {
+  // En el servidor real, las salas muestran la ficha del texto unos segundos antes de la cuenta regresiva.
+  const roomTiming = { introMs: INTRO_SECONDS * 1000, countdownMs: COUNTDOWN_SECONDS * 1000, ...timing };
   const app = express();
   app.disable('x-powered-by');
   app.get('/health', (_req, res) => res.json({ ok: true }));
@@ -27,6 +30,7 @@ export function createGameServer({ clientDist, now, rng } = {}) {
   const manager = new RoomManager({
     now,
     rng,
+    timing: roomTiming,
     onEvent: (code, type, payload) => {
       if (type === 'state') io.to(code).emit('room:state', payload);
       else if (type === 'progress') io.to(code).emit('game:progress', payload);

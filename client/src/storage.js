@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS, DURATIONS, ERROR_MODES, LANGS, LEVELS, MODES, POWER_IDS } from '@typing/shared';
+import { DEFAULT_SETTINGS, DURATIONS, ERROR_MODES, LANGS, LEVELS, MODES, POWER_IDS, THEME_IDS } from '@typing/shared';
 
 const KEY = 'typing:name';
 
@@ -27,6 +27,8 @@ export function cleanSettings(raw) {
     mode: pick(MODES, r.mode, d.mode),
     lang: pick(LANGS, r.lang, d.lang),
     level: pick(LEVELS, r.level, d.level),
+    // Antes se guardaba una sola categoría (`theme`); ahora es una lista (`themes`).
+    themes: THEME_IDS.filter((id) => (Array.isArray(r.themes) ? r.themes : r.theme ? [r.theme] : []).includes(id)),
     duration: pick(DURATIONS, r.duration, d.duration),
     errorMode: pick(ERROR_MODES, r.errorMode, d.errorMode),
     powersEnabled: typeof r.powersEnabled === 'boolean' ? r.powersEnabled : d.powersEnabled,

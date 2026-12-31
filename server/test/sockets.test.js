@@ -24,7 +24,7 @@ const waitFor = (c, event, pred = () => true) =>
 
 beforeEach(async () => {
   clients = [];
-  server = createGameServer();
+  server = createGameServer({ timing: { introMs: 0 } }); // sin ficha para que las pruebas sean rápidas
   port = await server.listen(0);
 });
 afterEach(async () => {
@@ -147,5 +147,49 @@ describe('servidor', () => {
     const c = await open();
     const replies = await Promise.all(Array.from({ length: 20 }, () => call(c, 'room:sync', {})));
     expect(replies.some((r) => r.error === 'RATE_LIMIT')).toBe(true);
+  });
+
+  it('ficha del texto: la sala pasa por intro, cuenta regresiva y juego, y el texto solo llega con la cuenta', async () => {
+    await server.close();
+    server = createGameServer({ timing: { introMs: 250, countdownMs: 250 } });
+    port = await server.listen(0);
+    const host = await open();
+    const guest = await open();
+    const { state } = await call(host, 'room:create', { name: 'Ana' });
+    await call(guest, 'room:join', { code: state.code, name: 'Beto' });
+    await call(host, 'room:settings', { level: 'intermedio' });
+
+    const intro = waitFor(guest, 'room:state', (s) => s.phase === 'intro');
+    const countdown = waitFor(guest, 'room:state', (s) => s.phase === 'countdown');
+    const playing = waitFor(guest, 'room:state', (s) => s.phase === 'playing');
+    await call(host, 'game:start', {});
+
+    const a = await intro;
+    expect(a.text).toBeNull(); // todavía no se revela
+    expect(a.gold).toEqual([]);
+    expect(a.introMs).toBe(250);
+    expect(a.info).toMatchObject({ lang: 'es', level: 'intermedio', mode: 'race' });
+    expect(a.info.title).toBeTruthy();
+    expect(a.info.words).toBeGreaterThan(100);
+
+    const b = await countdown;
+    expect(b.text).toBeTruthy();
+    expect(b.info).toEqual(a.info); // la misma ficha en todas las fases
+
+    const c = await playing;
+    expect(c.text).toBe(b.text);
+  }, 10000);
+
+  it('ficha del texto: nadie puede entrar mientras se muestra', async () => {
+    await server.close();
+    server = createGameServer({ timing: { introMs: 400, countdownMs: 100 } });
+    port = await server.listen(0);
+    const host = await open();
+    const late = await open();
+    const { state } = await call(host, 'room:create', { name: 'Ana' });
+    const intro = waitFor(host, 'room:state', (s) => s.phase === 'intro');
+    await call(host, 'game:start', {});
+    await intro;
+    expect(await call(late, 'room:join', { code: state.code, name: 'Tarde' })).toMatchObject({ ok: false, error: 'IN_PROGRESS' });
   });
 });

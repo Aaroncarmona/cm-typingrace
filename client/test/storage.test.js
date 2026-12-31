@@ -11,7 +11,7 @@ describe('ajustes guardados', () => {
   });
 
   it('guarda y recupera la última configuración', () => {
-    const custom = { mode: 'time', lang: 'en', level: 'avanzado', duration: 120, errorMode: 'retype', powersEnabled: false, powers: ['fog', 'jump'] };
+    const custom = { mode: 'time', lang: 'es', level: 'avanzado', themes: ['terror'], duration: 120, errorMode: 'retype', powersEnabled: false, powers: ['fog', 'jump'] };
     saveSettings('solo', custom);
     expect(loadSettings('solo')).toEqual({ ...custom, powers: ['jump', 'fog'] });
   });

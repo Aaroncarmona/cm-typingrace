@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { TEXTS } from '@typing/shared';
 import { Room, RoomManager } from '../src/rooms.js';
 import { sanitizeName, normalizeCode, mergeSettings, createRateLimiter } from '../src/validation.js';
 
@@ -29,6 +30,12 @@ describe('validation', () => {
     expect(mergeSettings(base, { errorMode: 'retype' }).errorMode).toBe('retype');
     expect(() => mergeSettings(base, { errorMode: 'x' })).toThrow();
     expect(mergeSettings(base, { errorMode: 'edclub' }).errorMode).toBe('edclub');
+    expect(mergeSettings(base, { themes: ['terror'] }).themes).toEqual(['terror']);
+    expect(mergeSettings(base, { themes: ['dbz', 'terror', 'dbz'] }).themes).toEqual(['terror', 'dbz']); // sin repetidos y en orden fijo
+    expect(mergeSettings(base, { themes: [] }).themes).toEqual([]);
+    expect(() => mergeSettings(base, { themes: ['cocina'] })).toThrow(/categorías/);
+    expect(() => mergeSettings(base, { themes: 'terror' })).toThrow();
+    expect(() => mergeSettings(base, { themes: [5] })).toThrow();
     expect(mergeSettings(base, { powersEnabled: false }).powersEnabled).toBe(false);
     expect(mergeSettings(base, { powers: ['freeze', 'jump', 'jump'] }).powers).toEqual(['jump', 'freeze']);
     expect(() => mergeSettings(base, { powersEnabled: 'si' })).toThrow();
@@ -775,5 +782,275 @@ describe('Marcador de la sala', () => {
     expect(other.toPublic()).toMatchObject({ round: 0 });
     expect(other.toPublic().standings[0].score).toBe(0);
     other.dispose();
+  });
+});
+
+describe('Variedad de textos en la sala', () => {
+  let room;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    room = new Room('VARI');
+    room.addPlayer('a', 'Ana');
+    room.addPlayer('b', 'Beto');
+    room.setSettings('a', { level: 'avanzado' });
+  });
+  afterEach(() => {
+    room.dispose();
+    vi.useRealTimers();
+  });
+
+  const rotationOf = (text) => {
+    const base = TEXTS.es.avanzado.find((t) => `${t} ${t}`.includes(text) && t.length === text.length);
+    return base ?? null;
+  };
+
+  it('el texto de la partida es una rotación de un texto del banco (empieza en un punto al azar)', () => {
+    for (let i = 0; i < 6; i += 1) {
+      room.start('a');
+      expect(rotationOf(room.text)).not.toBeNull();
+      vi.advanceTimersByTime(3000);
+      room.finish();
+      room.backToLobby('a');
+    }
+  });
+
+  it('todos los jugadores reciben el mismo texto rotado', () => {
+    room.start('a');
+    const pub = room.toPublic();
+    expect(pub.text).toBe(room.text);
+    expect(rotationOf(pub.text)).not.toBeNull();
+  });
+
+  it('no repite el texto de la partida anterior', () => {
+    let previous = null;
+    for (let i = 0; i < 12; i += 1) {
+      room.start('a');
+      const base = rotationOf(room.text);
+      expect(base).not.toBe(previous);
+      previous = base;
+      vi.advanceTimersByTime(3000);
+      room.finish();
+      room.backToLobby('a');
+    }
+  });
+
+  it('las frases doradas se calculan sobre el texto que realmente se escribe', () => {
+    room.start('a');
+    expect(room.gold.length).toBeGreaterThan(0);
+    for (const [s, e] of room.gold) expect(room.text.slice(s, e).split(' ')).toHaveLength(5);
+  });
+
+  it('en modo Tiempo también se rota el primer texto y se alcanza el largo pedido', () => {
+    room.setSettings('a', { mode: 'time', duration: 120 });
+    room.start('a');
+    expect(room.text.length).toBeGreaterThanOrEqual(120 * 12);
+    expect(room.lastBase).toBeTruthy();
+  });
+});
+
+describe('Ficha del texto antes de la cuenta regresiva', () => {
+  let room, events;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    events = [];
+    room = new Room('INTR', { timing: { introMs: 5000, countdownMs: 3000 }, onEvent: (t, p) => events.push([t, p]) });
+    room.addPlayer('a', 'Ana');
+    room.addPlayer('b', 'Beto');
+    room.setSettings('a', { level: 'avanzado' });
+  });
+  afterEach(() => {
+    room.dispose();
+    vi.useRealTimers();
+  });
+
+  it('start() abre la ficha: fase intro, con datos del texto y sin revelar el texto', () => {
+    room.start('a');
+    const pub = room.toPublic();
+    expect(pub.phase).toBe('intro');
+    expect(pub.introMs).toBe(5000);
+    expect(pub.text).toBeNull();
+    expect(pub.gold).toEqual([]);
+    expect(pub.info).toMatchObject({ lang: 'es', level: 'avanzado', mode: 'race', theme: expect.any(String) });
+    expect(pub.info.title).toBeTruthy();
+    expect(pub.info.author).toBeTruthy();
+    expect(pub.info.words).toBeGreaterThan(150);
+    expect(pub.info.minutes).toBeGreaterThan(3);
+  });
+
+  it('después de 5 s pasa a la cuenta regresiva (ya con el texto) y luego a jugar', () => {
+    room.start('a');
+    vi.advanceTimersByTime(4999);
+    expect(room.phase).toBe('intro');
+    vi.advanceTimersByTime(1);
+    expect(room.phase).toBe('countdown');
+    expect(room.toPublic().text).toBe(room.text);
+    vi.advanceTimersByTime(2999);
+    expect(room.phase).toBe('countdown');
+    vi.advanceTimersByTime(1);
+    expect(room.phase).toBe('playing');
+  });
+
+  it('la ficha acompaña a la partida hasta los resultados y desaparece en el lobby', () => {
+    room.start('a');
+    const info = room.toPublic().info;
+    vi.advanceTimersByTime(8000);
+    expect(room.toPublic().info).toEqual(info);
+    room.finish();
+    expect(room.toPublic().info).toEqual(info);
+    room.backToLobby('a');
+    expect(room.toPublic().info).toBeNull();
+  });
+
+  it('la ficha cuenta las frases doradas y la rotación del texto', () => {
+    room.start('a');
+    const { info } = room.toPublic();
+    expect(info.goldCount).toBe(room.gold.length);
+    expect(typeof info.rotated).toBe('boolean');
+    expect(room.text.startsWith(info.startPreview)).toBe(true);
+  });
+
+  it('con los poderes desactivados no hay frases doradas en la ficha', () => {
+    room.setSettings('a', { powersEnabled: false });
+    room.start('a');
+    expect(room.toPublic().info.goldCount).toBe(0);
+  });
+
+  it('en modo Tiempo la ficha indica la duración elegida', () => {
+    room.setSettings('a', { mode: 'time', duration: 30 });
+    room.start('a');
+    expect(room.toPublic().info).toMatchObject({ mode: 'time', duration: 30 });
+  });
+
+  it('nadie entra ni cambia ajustes ni inicia otra vez durante la ficha', () => {
+    room.start('a');
+    expect(() => room.addPlayer('z', 'Tarde')).toThrow(/en curso/);
+    expect(() => room.setSettings('a', { mode: 'time' })).toThrow();
+    expect(() => room.start('a')).toThrow();
+    expect(() => room.backToLobby('a')).toThrow();
+  });
+
+  it('si todos se van durante la ficha, no queda ningún temporizador pendiente', () => {
+    room.start('a');
+    room.removePlayer('a');
+    room.removePlayer('b');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('sin ficha (introMs = 0) pasa directo a la cuenta regresiva, como antes', () => {
+    const quick = new Room('QUIC', { timing: { introMs: 0 } });
+    quick.addPlayer('a', 'Ana');
+    quick.start('a');
+    expect(quick.phase).toBe('countdown');
+    expect(quick.toPublic().text).toBeTruthy();
+    expect(quick.toPublic().info).toBeTruthy();
+    quick.dispose();
+  });
+
+  it('una sala pública también muestra la ficha cuando todos están listos', () => {
+    const m = new RoomManager({ timing: { introMs: 5000 } });
+    const pub = m.quickMatch('a', 'Ana');
+    m.join(pub.code, 'b', 'Beto');
+    pub.setReady('a', true);
+    pub.setReady('b', true);
+    expect(pub.phase).toBe('intro');
+    m.dispose();
+  });
+
+  it('el estado de la sala trae el tiempo de ficha para que el cliente pueda mostrar la barra', () => {
+    const m = new RoomManager({ timing: { introMs: 4000 } });
+    expect(m.create('a', 'Ana').toPublic().introMs).toBe(4000);
+    m.dispose();
+  });
+});
+
+describe('Categorías de texto en la sala', () => {
+  let room;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    room = new Room('CATE');
+    room.addPlayer('a', 'Ana');
+    room.addPlayer('b', 'Beto');
+  });
+  afterEach(() => {
+    room.dispose();
+    vi.useRealTimers();
+  });
+
+  it('por omisión no hay categorías elegidas: salen todas, al azar', () => {
+    expect(room.settings.themes).toEqual([]);
+    expect(room.toPublic().settings.themes).toEqual([]);
+  });
+
+  it('los ajustes de una sala no comparten la lista con los de por omisión', () => {
+    room.setSettings('a', { themes: ['terror'] });
+    const other = new Room('OTRA');
+    expect(other.settings.themes).toEqual([]);
+    other.dispose();
+  });
+
+  it('solo el anfitrión cambia las categorías', () => {
+    expect(() => room.setSettings('b', { themes: ['terror'] })).toThrow(/anfitrión/);
+    room.setSettings('a', { themes: ['terror', 'drift'] });
+    expect(room.settings.themes).toEqual(['terror', 'drift']);
+  });
+
+  it('los textos de la partida salen de la categoría elegida, partida tras partida', () => {
+    for (const [themes, level] of [[['terror'], 'intermedio'], [['drift'], 'avanzado'], [['trabalenguas'], 'principiante']]) {
+      room.setSettings('a', { themes, level });
+      for (let i = 0; i < 4; i += 1) {
+        room.start('a');
+        expect(room.toPublic().info.theme, `${themes}/${level}`).toBe(themes[0]);
+        expect(room.toPublic().info.themeFallback).toBe(false);
+        vi.advanceTimersByTime(3000);
+        room.finish();
+        room.backToLobby('a');
+      }
+    }
+  });
+
+  it('con varias categorías elegidas, las partidas salen de cualquiera de ellas y de ninguna otra', () => {
+    room.setSettings('a', { themes: ['terror', 'dbz'], level: 'intermedio' });
+    const seen = new Set();
+    for (let i = 0; i < 24; i += 1) {
+      room.start('a');
+      seen.add(room.toPublic().info.theme);
+      vi.advanceTimersByTime(3000);
+      room.finish();
+      room.backToLobby('a');
+    }
+    expect([...seen].sort()).toEqual(['dbz', 'terror']);
+  });
+
+  it('con categorías sin textos en ese idioma, elige al azar y la ficha lo indica', () => {
+    room.setSettings('a', { lang: 'en', themes: ['terror'] });
+    room.start('a');
+    expect(room.toPublic().info.themeFallback).toBe(true);
+    expect(room.text).toBeTruthy();
+  });
+
+  it('en modo Tiempo el texto largo sale de la categoría', () => {
+    room.setSettings('a', { themes: ['guinness'], mode: 'time', duration: 120 });
+    room.start('a');
+    expect(room.text.length).toBeGreaterThanOrEqual(120 * 12);
+    expect(room.toPublic().info.theme).toBe('guinness');
+  });
+
+  it('cambiar las categorías en una sala pública hace que todos confirmen de nuevo', () => {
+    const m = new RoomManager();
+    const pub = m.quickMatch('a', 'Ana');
+    m.join(pub.code, 'b', 'Beto');
+    m.join(pub.code, 'c', 'Carla');
+    pub.setReady('a', true);
+    pub.setReady('b', true);
+    pub.setSettings('a', { themes: ['dbz'] });
+    expect([...pub.players.values()].some((p) => p.ready)).toBe(false);
+    m.dispose();
+  });
+
+  it('se crea la sala con las categorías guardadas del anfitrión', () => {
+    const m = new RoomManager();
+    expect(m.create('a', 'Ana', { themes: ['drift', 'terror'] }).settings.themes).toEqual(['terror', 'drift']);
+    expect(m.create('b', 'Beto', { themes: ['cocina'] }).settings.themes).toEqual([]); // inválidas: quedan las de por omisión
+    m.dispose();
   });
 });

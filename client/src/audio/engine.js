@@ -297,6 +297,7 @@ export class GameAudio {
       case 'gain': return this.arpeggio(t, [72, 76, 79, 84], 0.07, 'sine', 0.12);
       case 'use': return this.sweep(t, 300, 1400, 0.3, 0.1);
       case 'chat': return this.blip(t, 880, 0.12, 'sine', 0.06);
+      case 'intro': return this.introSound(t); // la ficha del texto: aviso de que viene la cuenta regresiva
       case 'count': return this.blip(t, 523.25, 0.2, 'sine', 0.15); // cuenta regresiva: 3, 2, 1
       case 'go': return this.arpeggio(t, [72, 79, 84], 0.05, 'triangle', 0.17); // ¡ya!
       case 'gold': return this.arpeggio(t, [79, 84], 0.09, 'sine', 0.04);
@@ -345,6 +346,15 @@ export class GameAudio {
     filter.connect(this.env(t, dur, peak, attack));
     src.start(t);
     src.stop(t + dur + 0.02);
+  }
+
+  // Aviso de "ya va a empezar": un gong grave que se abre y una subida de tono que invita a prepararse.
+  // Es más largo y más solemne que los tics de la cuenta regresiva, para distinguirlo sin mirar.
+  introSound(t) {
+    this.blip(t, 196, 1.1, 'sine', 0.16);
+    this.blip(t, 392, 0.9, 'triangle', 0.09);
+    this.sweep(t + 0.05, 220, 880, 0.55, 0.07);
+    this.blip(t + 0.6, 659, 0.5, 'sine', 0.1);
   }
 
   // Cada poder tiene su firma sonora para reconocerlo sin mirar la pantalla:

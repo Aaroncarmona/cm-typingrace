@@ -6,9 +6,10 @@ import { PowerSettings, SettingsFields } from '../components/SettingsPill.jsx';
 import { initials } from '../initials.js';
 import { ResultsScreen } from '../components/Results.jsx';
 import PowerHud from '../components/PowerHud.jsx';
+import PowerBurst, { burstFor } from '../components/PowerBurst.jsx';
 import SoundControl from '../components/SoundControl.jsx';
 import { setChatOpen } from '../chat/store.js';
-import { audio } from '../audio/index.js';
+import { audio, getSoundSettings } from '../audio/index.js';
 import { moodFor } from '../audio/music.js';
 import { useTypingGame } from '../hooks/useTypingGame.js';
 import { loadName, saveName, saveSettings } from '../storage.js';
@@ -179,6 +180,8 @@ export function MultiGame({ room, me, live, powerEvent, feed, onUsePower }) {
   const { settings, text, phase } = room;
   const [effects, setEffects] = useState({});
   const [goldLost, setGoldLost] = useState(() => new Set());
+  const [burst, setBurst] = useState(null);
+  const burstTimer = useRef(null);
   const [now, setNow] = useState(() => Date.now());
   const anyActive = Object.values(effects).some((until) => until > now);
 
@@ -218,13 +221,31 @@ export function MultiGame({ room, me, live, powerEvent, feed, onUsePower }) {
   useEffect(() => {
     if (!powerEvent || powerEvent.seq === handled.current) return;
     handled.current = powerEvent.seq;
-    const hex = POWERS[powerEvent.power].kind === 'hex';
-    if (powerEvent.blocked && powerEvent.targetId === me) audio.play('block');
-    if (powerEvent.targetId !== me || powerEvent.blocked) {
-      if (powerEvent.by === me && hex) audio.play('use'); // lanzaste un hechizo
+    const def = POWERS[powerEvent.power];
+    const hex = def.kind === 'hex';
+
+    // Icono grande (si lo tienes activado en el panel de sonido) para lo que te afecta a ti.
+    const info = burstFor(powerEvent, me, def);
+    if (info && getSoundSettings().powerAnim) {
+      setBurst({ ...info, key: powerEvent.seq });
+      clearTimeout(burstTimer.current);
+      burstTimer.current = setTimeout(() => setBurst(null), 1900);
+    }
+
+    // Cada poder suena distinto: tu ventaja, el hechizo que recibes (con un golpe grave) o el que lanzas (más suave).
+    if (powerEvent.blocked) {
+      if (info) audio.play('block');
       return;
     }
-    audio.play(hex ? 'hit' : 'use'); // recibes un hechizo / activas una ventaja
+    if (powerEvent.targetId === me) {
+      audio.play(`power:${powerEvent.power}`);
+      if (hex) audio.play('hit', 0.6);
+    } else if (powerEvent.by === me && hex) {
+      audio.play(`power:${powerEvent.power}`, 0.5); // lanzaste un hechizo
+      return;
+    } else {
+      return;
+    }
     if (powerEvent.power === 'jump') {
       game.jump(powerEvent.jumpChars);
       return;
@@ -233,6 +254,8 @@ export function MultiGame({ room, me, live, powerEvent, feed, onUsePower }) {
     setEffects((e) => ({ ...e, [powerEvent.power]: t + powerEvent.durationMs }));
     setNow(t);
   }, [powerEvent]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => () => clearTimeout(burstTimer.current), []);
 
   // Al terminar la cuenta regresiva suena el aviso de salida.
   const wasCounting = useRef(phase === 'countdown');
@@ -310,6 +333,7 @@ export function MultiGame({ room, me, live, powerEvent, feed, onUsePower }) {
 
   return (
     <>
+      <div className="board-wrap">
       <TypingBoard
         text={text}
         state={game.state}
@@ -328,6 +352,8 @@ export function MultiGame({ room, me, live, powerEvent, feed, onUsePower }) {
         gold={room.gold}
         goldLost={goldLost}
       />
+      <PowerBurst key={burst?.key} burst={burst} />
+      </div>
       {powersOn && (
         <PowerHud
           power={myPower}

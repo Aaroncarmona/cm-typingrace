@@ -472,3 +472,33 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
   .podium-block { font-size: 2rem; }
   .leaderboard th:nth-child(4), .leaderboard td:nth-child(4), .leaderboard th:nth-child(5), .leaderboard td:nth-child(5) { display: none; }
 }
+
+/* ----- Icono grande al activar un poder ----- */
+.board-wrap { position: relative; }
+.power-burst {
+  position: absolute; left: 50%; top: 42%; z-index: 8; pointer-events: none;
+  display: flex; flex-direction: column; align-items: center; gap: 2px; text-align: center;
+  padding: 18px 34px; border-radius: 28px; color: #fff;
+  background: radial-gradient(circle, var(--burst-bg) 0%, rgba(0, 0, 0, 0) 72%);
+  animation: burst 1.9s ease-out both;
+}
+.power-burst.good { --burst-bg: rgba(245, 197, 24, 0.55); --burst-glow: #f5c518; }
+.power-burst.bad { --burst-bg: rgba(139, 92, 246, 0.6); --burst-glow: #8b5cf6; animation: burst 1.9s ease-out both, shake 0.45s 0.15s ease-in-out 2; }
+.power-burst.cast { --burst-bg: rgba(99, 102, 241, 0.45); --burst-glow: #6366f1; }
+.power-burst.block { --burst-bg: rgba(14, 165, 233, 0.55); --burst-glow: #0ea5e9; }
+.burst-icon { font-size: 5.5rem; line-height: 1; filter: drop-shadow(0 0 18px var(--burst-glow)) drop-shadow(0 4px 6px rgba(0, 0, 0, 0.35)); }
+.burst-title { font: 800 1.6rem var(--sans); text-shadow: 0 2px 8px rgba(0, 0, 0, 0.55); }
+.burst-sub { font: 700 0.9rem var(--sans); text-shadow: 0 1px 6px rgba(0, 0, 0, 0.6); }
+@keyframes burst {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(0.2) rotate(-12deg); }
+  16% { opacity: 1; transform: translate(-50%, -50%) scale(1.3) rotate(4deg); }
+  28% { transform: translate(-50%, -50%) scale(1) rotate(0); }
+  78% { opacity: 1; transform: translate(-50%, -54%) scale(1); }
+  100% { opacity: 0; transform: translate(-50%, -62%) scale(1.08); }
+}
+@keyframes shake { 0%, 100% { margin-left: 0; } 25% { margin-left: -10px; } 75% { margin-left: 10px; } }
+@media (prefers-reduced-motion: reduce) {
+  .power-burst, .power-burst.bad { animation: burst-fade 1.9s ease-out both; }
+  @keyframes burst-fade { 0% { opacity: 0; } 15%, 80% { opacity: 1; } 100% { opacity: 0; } }
+  .power-burst { transform: translate(-50%, -50%); }
+}

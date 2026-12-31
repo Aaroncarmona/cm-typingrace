@@ -4,7 +4,7 @@ import { GameAudio } from './engine.js';
 // Instancia única de audio y ajustes de sonido (propios de cada jugador, se guardan en este navegador).
 const SETTINGS_KEY = 'typing:sound';
 const AVG_KEY = 'typing:avgWpm';
-const DEFAULTS = { music: true, sfx: true, volume: 0.6 };
+const DEFAULTS = { music: true, sfx: true, volume: 0.6, powerAnim: true };
 
 export function cleanSound(raw) {
   const r = raw !== null && typeof raw === 'object' ? raw : {};
@@ -13,6 +13,8 @@ export function cleanSound(raw) {
     music: typeof r.music === 'boolean' ? r.music : DEFAULTS.music,
     sfx: typeof r.sfx === 'boolean' ? r.sfx : DEFAULTS.sfx,
     volume,
+    // Animación del icono grande al activar un poder (preferencia visual; va junto al sonido para tener un solo panel).
+    powerAnim: typeof r.powerAnim === 'boolean' ? r.powerAnim : DEFAULTS.powerAnim,
   };
 }
 

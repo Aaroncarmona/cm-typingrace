@@ -61,6 +61,17 @@ export default function SoundControl() {
               <small>Tic al teclear, sonido de tipeo malo al fallar y avisos de poderes.</small>
             </span>
           </label>
+          <label className="switch">
+            <input
+              type="checkbox"
+              checked={sound.powerAnim}
+              onChange={(e) => setSoundSettings({ powerAnim: e.target.checked })}
+            />
+            <span>
+              <strong>Animación de poderes</strong>
+              <small>Un icono grande aparece al activar una ventaja o recibir un hechizo.</small>
+            </span>
+          </label>
           <label className="volume">
             <span>Volumen</span>
             <input

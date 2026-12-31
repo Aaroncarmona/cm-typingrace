@@ -52,6 +52,7 @@ export class GameAudio {
     this.goldMix = 0;
     this.tail = false;
     this.tailTimer = null;
+    this.scale = 1; // volumen relativo del efecto que se está programando
     this.baseline = DEFAULT_BASELINE;
     this.keys = [];
     this.wantMusic = false;
@@ -277,9 +278,19 @@ export class GameAudio {
     this.play(ok ? 'key' : 'error');
   }
 
-  play(name) {
+  // `scale` baja el volumen del efecto (por ejemplo, el hechizo que lanzas tú suena más suave que el que recibes).
+  play(name, scale = 1) {
     if (!this.settings.sfx || !this.unlock()) return;
-    const t = this.ctx.currentTime;
+    this.scale = scale;
+    try {
+      this.playEffect(name, this.ctx.currentTime);
+    } finally {
+      this.scale = 1;
+    }
+  }
+
+  playEffect(name, t) {
+    if (name.startsWith('power:')) return this.powerSound(name.slice('power:'.length), t);
     switch (name) {
       case 'key': return this.blip(t, 620 + Math.random() * 140, 0.03, 'triangle', 0.05);
       case 'error': return this.thud(t);
@@ -299,7 +310,7 @@ export class GameAudio {
   env(t, dur, peak, attack = 0.004) {
     const g = this.ctx.createGain();
     g.gain.setValueAtTime(0.0001, t);
-    g.gain.linearRampToValueAtTime(peak, t + attack);
+    g.gain.linearRampToValueAtTime(peak * this.scale, t + attack);
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     g.connect(this.sfxBus);
     return g;
@@ -319,6 +330,56 @@ export class GameAudio {
   }
 
   // Tipeo malo: golpe sordo de ruido filtrado más un tono grave que baja.
+  // Ráfaga de ruido filtrado; `sweepTo` mueve el filtro durante la ráfaga.
+  noiseBurst(t, { dur, type, freq, peak, attack = 0.004, sweepTo = null }) {
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noise;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = type;
+    filter.frequency.value = freq;
+    if (sweepTo !== null) {
+      filter.frequency.setValueAtTime?.(freq, t);
+      filter.frequency.exponentialRampToValueAtTime?.(sweepTo, t + dur);
+    }
+    src.connect(filter);
+    filter.connect(this.env(t, dur, peak, attack));
+    src.start(t);
+    src.stop(t + dur + 0.02);
+  }
+
+  // Cada poder tiene su firma sonora para reconocerlo sin mirar la pantalla:
+  //  ventajas: suenan brillantes y hacia arriba. hechizos: suenan más oscuros, huecos o inquietantes.
+  powerSound(id, t) {
+    switch (id) {
+      case 'jump': // zumbido que sube de golpe, con un "ping" al final
+        this.sweep(t, 250, 1900, 0.16, 0.13);
+        return this.blip(t + 0.17, 1568, 0.12, 'square', 0.05);
+      case 'shield': // golpe metálico con campana
+        this.blip(t, 165, 0.25, 'sine', 0.16);
+        this.blip(t, 1320, 0.6, 'triangle', 0.12);
+        return this.blip(t, 1976, 0.6, 'sine', 0.08);
+      case 'mercy': // destellos que suben, como polvo de estrellas
+        return this.arpeggio(t, [84, 88, 91, 96, 100], 0.05, 'sine', 0.09);
+      case 'easy': // "nivel superado" de videojuego
+        return this.arpeggio(t, [76, 83, 88, 95], 0.07, 'square', 0.06);
+      case 'fog': // soplo de aire que se apaga, con un zumbido grave
+        this.noiseBurst(t, { dur: 0.9, type: 'lowpass', freq: 2400, sweepTo: 250, peak: 0.22, attack: 0.25 });
+        return this.blip(t, 110, 0.9, 'sine', 0.08);
+      case 'scramble': // notas que saltan sin orden
+        return [660, 880, 523, 1047, 740, 988, 587].forEach((f, i) => this.blip(t + i * 0.045, f, 0.12, 'square', 0.05));
+      case 'freeze': // crujido de hielo y cristales que caen
+        this.noiseBurst(t, { dur: 0.09, type: 'highpass', freq: 3500, peak: 0.2, attack: 0.002 });
+        return [2093, 1760, 1397].forEach((f, i) => this.blip(t + 0.03 + i * 0.06, f, 0.5, 'sine', 0.07));
+      case 'dots': // tres golpes graves y un poco desafinados, como puntos en código morse
+        return [0, 0.13, 0.26].forEach((d) => {
+          this.blip(t + d, 196, 0.18, 'sine', 0.16);
+          this.blip(t + d, 208, 0.18, 'sine', 0.08);
+        });
+      default:
+        return undefined;
+    }
+  }
+
   thud(t) {
     const src = this.ctx.createBufferSource();
     src.buffer = this.noise;

@@ -451,15 +451,17 @@ describe('ajustes de sonido', () => {
   });
 
   it('valida y limita los valores', () => {
-    expect(cleanSound(null)).toEqual({ music: true, sfx: true, volume: 0.6 });
-    expect(cleanSound({ music: 'x', sfx: false, volume: 7 })).toEqual({ music: true, sfx: false, volume: 1 });
+    expect(cleanSound(null)).toEqual({ music: true, sfx: true, volume: 0.6, powerAnim: true });
+    expect(cleanSound({ music: 'x', sfx: false, volume: 7 })).toEqual({ music: true, sfx: false, volume: 1, powerAnim: true });
+    expect(cleanSound({ powerAnim: false }).powerAnim).toBe(false);
+    expect(cleanSound({ powerAnim: 'no' }).powerAnim).toBe(true);
     expect(cleanSound({ volume: -2 }).volume).toBe(0);
     expect(cleanSound({ volume: NaN }).volume).toBe(0.6);
   });
 
   it('se guardan en localStorage y se aplican al motor', () => {
     setSoundSettings({ music: false, volume: 0.2 });
-    expect(JSON.parse(localStorage.getItem('typing:sound'))).toEqual({ music: false, sfx: true, volume: 0.2 });
+    expect(JSON.parse(localStorage.getItem('typing:sound'))).toEqual({ music: false, sfx: true, volume: 0.2, powerAnim: true });
     expect(audio.settings).toMatchObject({ music: false, volume: 0.2 });
   });
 
